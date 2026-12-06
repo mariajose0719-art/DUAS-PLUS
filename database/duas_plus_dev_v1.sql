@@ -1,11 +1,11 @@
 -- phpMyAdmin SQL Dump
--- version 5.2.1
+-- version 5.2.3
 -- https://www.phpmyadmin.net/
 --
 -- Servidor: 127.0.0.1
--- Tiempo de generación: 21-11-2026 a las 02:09:29
--- Versión del servidor: 10.4.32-MariaDB
--- Versión de PHP: 8.0.30
+-- Tiempo de generación: 03-12-2026 a las 02:53:54
+-- Versión del servidor: 10.11.19-MariaDB
+-- Versión de PHP: 8.5.13
 
 SET SQL_MODE = "NO_AUTO_VALUE_ON_ZERO";
 START TRANSACTION;
@@ -99,7 +99,7 @@ CREATE TABLE `calendario_eventos` (
   `todo_el_dia` tinyint(1) NOT NULL DEFAULT 0,
   `creado_en` datetime NOT NULL DEFAULT current_timestamp(),
   `actualizado_en` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
-) ;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
 
@@ -167,6 +167,13 @@ CREATE TABLE `fichas` (
   `creado_en` datetime NOT NULL DEFAULT current_timestamp(),
   `actualizado_en` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+--
+-- Volcado de datos para la tabla `fichas`
+--
+
+INSERT INTO `fichas` (`id_ficha`, `id_programa`, `codigo`, `jornada`, `fecha_inicio`, `fecha_fin`, `estado`, `creado_en`, `actualizado_en`) VALUES
+(1, 1, '345612', 'diurna', '2027-01-01', '2027-04-01', 'en_formacion', '2026-12-02 17:31:34', '2026-12-02 17:31:34');
 
 -- --------------------------------------------------------
 
@@ -236,6 +243,13 @@ CREATE TABLE `inscripciones` (
   `creado_en` datetime NOT NULL DEFAULT current_timestamp(),
   `actualizado_en` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+--
+-- Volcado de datos para la tabla `inscripciones`
+--
+
+INSERT INTO `inscripciones` (`id_inscripcion`, `id_usuario_aprendiz`, `id_ficha`, `id_registrado_por`, `estado`, `fecha_inscripcion`, `fecha_fin`, `motivo_cambio`, `creado_en`, `actualizado_en`) VALUES
+(1, 5, 1, 1, 'activa', '2026-12-02 17:32:23', NULL, NULL, '2026-12-02 17:32:23', '2026-12-02 17:32:23');
 
 -- --------------------------------------------------------
 
@@ -316,6 +330,20 @@ CREATE TABLE `observaciones_condicion_especial` (
 -- --------------------------------------------------------
 
 --
+-- Estructura de tabla para la tabla `observaciones_usuarios`
+--
+
+CREATE TABLE `observaciones_usuarios` (
+  `id_observacion` bigint(20) UNSIGNED NOT NULL,
+  `id_usuario` int(10) UNSIGNED NOT NULL,
+  `id_administrador` int(10) UNSIGNED NOT NULL,
+  `observacion` text NOT NULL,
+  `creado_en` datetime NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+
+--
 -- Estructura de tabla para la tabla `preferencias_accesibilidad`
 --
 
@@ -371,6 +399,13 @@ CREATE TABLE `programas` (
   `actualizado_en` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+--
+-- Volcado de datos para la tabla `programas`
+--
+
+INSERT INTO `programas` (`id_programa`, `id_regional`, `codigo`, `nombre`, `tipo_oferta`, `modalidad`, `duracion_horas`, `descripcion`, `activo`, `creado_en`, `actualizado_en`) VALUES
+(1, 1, '3315678', 'ADSO', 'curso_corto', 'virtual', 43, NULL, 1, '2026-12-02 17:29:54', '2026-12-02 17:29:54');
+
 -- --------------------------------------------------------
 
 --
@@ -387,7 +422,7 @@ CREATE TABLE `progreso_curso_aprendiz` (
   `lecciones_totales` smallint(5) UNSIGNED NOT NULL DEFAULT 0,
   `estado` enum('no_iniciado','en_progreso','completado') NOT NULL DEFAULT 'no_iniciado',
   `actualizado_en` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
-) ;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
 
@@ -404,6 +439,13 @@ CREATE TABLE `regionales` (
   `activa` tinyint(1) NOT NULL DEFAULT 1,
   `creado_en` datetime NOT NULL DEFAULT current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+--
+-- Volcado de datos para la tabla `regionales`
+--
+
+INSERT INTO `regionales` (`id_regional`, `codigo`, `nombre`, `departamento`, `municipio`, `activa`, `creado_en`) VALUES
+(1, '', 'Regional Caldas', '', NULL, 1, '2026-12-02 17:28:49');
 
 -- --------------------------------------------------------
 
@@ -464,10 +506,23 @@ CREATE TABLE `usuarios` (
   `correo` varchar(150) NOT NULL,
   `contrasena_hash` varchar(255) NOT NULL,
   `telefono` varchar(30) DEFAULT NULL,
+  `sena_clave` varchar(20) DEFAULT NULL,
+  `patron_visual` varchar(120) DEFAULT NULL,
   `estado` enum('activo','inactivo','suspendido') NOT NULL DEFAULT 'activo',
   `creado_en` datetime NOT NULL DEFAULT current_timestamp(),
   `actualizado_en` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+--
+-- Volcado de datos para la tabla `usuarios`
+--
+
+INSERT INTO `usuarios` (`id_usuario`, `id_rol`, `id_creado_por`, `tipo_documento`, `numero_documento`, `nombres`, `apellidos`, `correo`, `contrasena_hash`, `telefono`, `sena_clave`, `patron_visual`, `estado`, `creado_en`, `actualizado_en`) VALUES
+(1, 1, NULL, 'DEMO', 'DEMO-ADMIN-001', 'Admin', 'Demostracion', 'sebastiancuartasperez@gmail.com', '$2b$10$u.nGCKO6T60oIJpAjEQgC.ftT1hT7AkB.ohtcR.JTiRYKq99Ep01u', NULL, NULL, NULL, 'activo', '2026-12-02 21:01:30', '2026-12-02 16:07:09'),
+(2, 1, 1, 'CC', '1000000002', 'Maria Jose', 'Velez', 'velezbuitragomariajose96@gmail.com', '$2b$10$uDVlD3vl.jRpqMhDzXekVehKwOhtR3maC/xlNOy/DByYPq81FOil2', NULL, NULL, NULL, 'activo', '2026-12-02 16:58:40', '2026-12-02 16:58:40'),
+(3, 1, 1, 'CC', '1000000003', 'Dana', 'Toro', 'danatoro2007@gmail.com', '$2b$10$KUy0LSTSTz.kc/amd1LS9e0ewwpFAqzYIp9sR9mXGNZGdVkcjnVe6', NULL, NULL, NULL, 'activo', '2026-12-02 16:58:40', '2026-12-02 16:58:40'),
+(4, 1, 1, 'CC', '1000000004', 'Camila', 'Rios', 'riososoriomariacamila@gmail.com', '$2b$10$D8GU1cZyEkEkb4ij7BE0xeGhYMzdqHJO6D.CCf1uaVqYpeUu8pJXW', NULL, NULL, NULL, 'activo', '2026-12-02 16:58:40', '2026-12-02 16:58:40'),
+(5, 3, 1, 'Cédula de ciudadanía', '1054867752', 'Sebastian', 'Cuartas Perez', 'sebastiancuartasperez4@gmail.com', '$2b$10$4TPm/MZjg7rY6iEhcUTthe7s./es6HMxhPRh9tDr/elh5QvMX8kCm', NULL, 'A', NULL, 'activo', '2026-12-02 17:32:23', '2026-12-02 18:36:01');
 
 --
 -- Índices para tablas volcadas
@@ -614,6 +669,13 @@ ALTER TABLE `observaciones_condicion_especial`
   ADD KEY `idx_obs_administrador` (`id_usuario_administrador`);
 
 --
+-- Indices de la tabla `observaciones_usuarios`
+--
+ALTER TABLE `observaciones_usuarios`
+  ADD PRIMARY KEY (`id_observacion`),
+  ADD KEY `idx_observaciones_usuario` (`id_usuario`,`creado_en`);
+
+--
 -- Indices de la tabla `preferencias_accesibilidad`
 --
 ALTER TABLE `preferencias_accesibilidad`
@@ -726,7 +788,7 @@ ALTER TABLE `evaluaciones_intento`
 -- AUTO_INCREMENT de la tabla `fichas`
 --
 ALTER TABLE `fichas`
-  MODIFY `id_ficha` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
+  MODIFY `id_ficha` int(10) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=2;
 
 --
 -- AUTO_INCREMENT de la tabla `ficha_cursos`
@@ -750,7 +812,7 @@ ALTER TABLE `ficha_instructores`
 -- AUTO_INCREMENT de la tabla `inscripciones`
 --
 ALTER TABLE `inscripciones`
-  MODIFY `id_inscripcion` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
+  MODIFY `id_inscripcion` int(10) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=2;
 
 --
 -- AUTO_INCREMENT de la tabla `intentos_entrega`
@@ -777,10 +839,16 @@ ALTER TABLE `observaciones_condicion_especial`
   MODIFY `id_observacion` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
 
 --
+-- AUTO_INCREMENT de la tabla `observaciones_usuarios`
+--
+ALTER TABLE `observaciones_usuarios`
+  MODIFY `id_observacion` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
+
+--
 -- AUTO_INCREMENT de la tabla `programas`
 --
 ALTER TABLE `programas`
-  MODIFY `id_programa` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
+  MODIFY `id_programa` int(10) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=2;
 
 --
 -- AUTO_INCREMENT de la tabla `progreso_curso_aprendiz`
@@ -792,7 +860,7 @@ ALTER TABLE `progreso_curso_aprendiz`
 -- AUTO_INCREMENT de la tabla `regionales`
 --
 ALTER TABLE `regionales`
-  MODIFY `id_regional` smallint(5) UNSIGNED NOT NULL AUTO_INCREMENT;
+  MODIFY `id_regional` smallint(5) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=2;
 
 --
 -- AUTO_INCREMENT de la tabla `roles`
@@ -810,7 +878,7 @@ ALTER TABLE `sesiones_clase`
 -- AUTO_INCREMENT de la tabla `usuarios`
 --
 ALTER TABLE `usuarios`
-  MODIFY `id_usuario` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
+  MODIFY `id_usuario` int(10) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=6;
 
 --
 -- Restricciones para tablas volcadas
@@ -980,7 +1048,3 @@ COMMIT;
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;
 /*!40101 SET CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS */;
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
-
--- Cuenta ficticia para demostracion local. Cambia esta clave antes de cualquier uso real.
-INSERT INTO `usuarios` (`id_usuario`, `id_rol`, `id_creado_por`, `tipo_documento`, `numero_documento`, `nombres`, `apellidos`, `correo`, `contrasena_hash`, `telefono`, `estado`)
-VALUES (1, 1, NULL, 'DEMO', 'DEMO-ADMIN-001', 'Admin', 'Demostracion', 'admin@duas.local', '$2b$10$7G.ZLN3veH4KK4sX9ZOePe.mptKJ9AKEWWPIG6TrDODuPsmQLbwx2', NULL, 'activo');

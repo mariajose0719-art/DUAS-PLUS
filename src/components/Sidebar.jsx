@@ -1,7 +1,6 @@
 import { 
   LayoutDashboard, 
   BookOpen, 
-  Activity, 
   BarChart3, 
   Bot, 
   UserCircle, 
@@ -16,10 +15,7 @@ import {
   Building,
   TrendingUp,
   ClipboardList,
-  Sparkles,
-  UserCog,
-  Eye,
-  Smartphone
+  Eye
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 
@@ -48,6 +44,7 @@ function Sidebar({ rol }) {
         { icon: TrendingUp, label: 'Estadísticas', path: '/instructor/estadisticas' },
         { icon: Bot, label: 'IA asistente', path: '/instructor/ia' },
         { icon: Eye, label: 'Experiencia DUAS+', path: '/instructor/experiencia' },
+        { icon: UserCircle, label: 'Mi perfil', path: '/mi-perfil' },
         { icon: Settings, label: 'Configuración', path: '/instructor/configuracion' },
       ],
       administrador: [
@@ -58,6 +55,7 @@ function Sidebar({ rol }) {
         { icon: FileText, label: 'Fichas', path: '/administrador/fichas' },
         { icon: BarChart3, label: 'Estadísticas', path: '/administrador/estadisticas' },
         { icon: Bot, label: 'IA administrador', path: '/administrador/ia' },
+        { icon: UserCircle, label: 'Mi perfil', path: '/mi-perfil' },
         { icon: Settings, label: 'Configuración', path: '/administrador/configuracion' },
       ]
     };

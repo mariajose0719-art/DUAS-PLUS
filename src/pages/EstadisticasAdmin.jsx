@@ -7,19 +7,36 @@ import {
   Users, 
   BookOpen, 
   Award,
-  Calendar,
-  Sparkles
+  Calendar
 } from 'lucide-react';
+
+const API_HOST = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'localhost';
+const API_URL = `http://${API_HOST}:3000`;
 
 function EstadisticasAdmin() {
   const navigate = useNavigate();
   const [datos, setDatos] = useState({ resumen: null, distribucion: [], mensual: [] });
   const [error, setError] = useState('');
+
   useEffect(() => {
-    fetch('/api/admin/estadisticas', { credentials: 'include' })
-      .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.mensaje || 'No se pudieron cargar las estadísticas.'); return d; })
-      .then(setDatos)
-      .catch((e) => setError(e.message));
+    let activa = true;
+    fetch(`${API_URL}/api/admin/estadisticas`, { credentials: 'include' })
+      .then(async (r) => {
+        const tipo = r.headers.get('content-type') || '';
+        if (!tipo.includes('application/json')) {
+          throw new Error('El servidor no devolvió JSON en /api/admin/estadisticas.');
+        }
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.mensaje || 'No se pudieron cargar las estadísticas.');
+        return d;
+      })
+      .then((d) => {
+        if (activa) setDatos(d);
+      })
+      .catch((e) => {
+        if (activa) setError(e.message);
+      });
+    return () => { activa = false; };
   }, []);
 
   const stats = [
@@ -30,8 +47,13 @@ function EstadisticasAdmin() {
   ];
   const colores = ['#2e9a6e', '#3498db', '#f39c12', '#9b59b6', '#e74c3c', '#1abc9c'];
   const totalAprendices = Number(datos.resumen?.aprendices || 0);
-  const distribucionProgramas = datos.distribucion.map((item, i) => ({ label: item.label, cantidad: Number(item.value), value: totalAprendices ? Math.round(100 * Number(item.value) / totalAprendices) : 0, color: colores[i % colores.length] }));
-  const actividadMensual = datos.mensual.map((item) => ({ mes: item.mes, valor: Number(item.valor) }));
+  const distribucionProgramas = (datos.distribucion || []).map((item, i) => ({
+    label: item.label,
+    cantidad: Number(item.value),
+    value: totalAprendices ? Math.round(100 * Number(item.value) / totalAprendices) : 0,
+    color: colores[i % colores.length]
+  }));
+  const actividadMensual = (datos.mensual || []).map((item) => ({ mes: item.mes, valor: Number(item.valor) }));
   const maxValor = Math.max(1, ...actividadMensual.map((m) => m.valor));
 
   return (

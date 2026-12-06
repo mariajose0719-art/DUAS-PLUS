@@ -1,17 +1,22 @@
 import { useNavigate } from 'react-router-dom';
 import { useState } from 'react';
-import { 
-  ArrowLeft, 
-  Settings, 
-  Bell, 
-  Shield, 
-  Eye, 
+import {
+  ArrowLeft,
+  Settings,
+  Bell,
+  Shield,
+  Eye,
   Smartphone,
   Mail,
   UserCog,
-  Sparkles,
   ChevronRight
 } from 'lucide-react';
+
+const ESCALAS_FUENTE = {
+  small: { factor: 0.88, etiquetaTamano: 'Pequeño' },
+  medium: { factor: 1, etiquetaTamano: 'Normal' },
+  large: { factor: 1.28, etiquetaTamano: 'Grande' },
+};
 
 function ConfiguracionInstructor() {
   const navigate = useNavigate();
@@ -27,15 +32,31 @@ function ConfiguracionInstructor() {
     tamanoFuente: 'medium'
   });
 
-  const toggleSwitch = (value, setter, key) => {
+  const toggleSwitch = (setter, key) => {
     setter(prev => ({ ...prev, [key]: !prev[key] }));
   };
+
+  const { factor } = ESCALAS_FUENTE[accesibilidad.tamanoFuente] || ESCALAS_FUENTE.medium;
+  const px = (base) => `${Math.round(base * factor)}px`;
+
+  const fondoPrincipal = accesibilidad.altoContraste
+    ? '#000000'
+    : accesibilidad.modoNoche
+      ? '#050807'
+      : '#0a0e0c';
+
+  const colorTextoPrincipal = accesibilidad.altoContraste ? '#ffffff' : '#edf2f0';
+  const colorTextoSecundario = accesibilidad.altoContraste ? '#e5e7eb' : '#a8b3b0';
+  const bordeTarjeta = accesibilidad.altoContraste
+    ? '1px solid rgba(255,255,255,0.35)'
+    : '1px solid rgba(255,255,255,0.06)';
 
   return (
     <div style={{
       display: 'flex',
       minHeight: '100vh',
-      background: '#0a0e0c',
+      background: fondoPrincipal,
+      color: colorTextoPrincipal,
       position: 'relative',
       overflow: 'hidden'
     }}>
@@ -45,46 +66,52 @@ function ConfiguracionInstructor() {
         inset: 0,
         zIndex: 0,
         pointerEvents: 'none',
-        background: `
-          radial-gradient(ellipse 80% 60% at 15% 20%, rgba(26, 122, 74, 0.18) 0%, transparent 60%),
-          radial-gradient(ellipse 60% 50% at 85% 80%, rgba(26, 122, 74, 0.12) 0%, transparent 55%),
-          radial-gradient(ellipse 50% 40% at 50% 50%, rgba(26, 122, 74, 0.06) 0%, transparent 50%),
-          #080c0a
-        `,
+        background: accesibilidad.altoContraste
+          ? '#000000'
+          : `
+            radial-gradient(ellipse 80% 60% at 15% 20%, rgba(26, 122, 74, 0.18) 0%, transparent 60%),
+            radial-gradient(ellipse 60% 50% at 85% 80%, rgba(26, 122, 74, 0.12) 0%, transparent 55%),
+            radial-gradient(ellipse 50% 40% at 50% 50%, rgba(26, 122, 74, 0.06) 0%, transparent 50%),
+            #080c0a
+          `,
       }}>
-        <div style={{
-          position: 'absolute',
-          borderRadius: '50%',
-          filter: 'blur(140px)',
-          opacity: 0.20,
-          width: '500px',
-          height: '500px',
-          background: 'rgba(46, 154, 110, 0.12)',
-          top: '-150px',
-          right: '-100px'
-        }} />
-        <div style={{
-          position: 'absolute',
-          borderRadius: '50%',
-          filter: 'blur(160px)',
-          opacity: 0.15,
-          width: '400px',
-          height: '400px',
-          background: 'rgba(46, 154, 110, 0.08)',
-          bottom: '-120px',
-          left: '-80px'
-        }} />
-        <div style={{
-          position: 'absolute',
-          borderRadius: '50%',
-          filter: 'blur(100px)',
-          opacity: 0.10,
-          width: '300px',
-          height: '300px',
-          background: 'rgba(46, 154, 110, 0.06)',
-          top: '40%',
-          left: '60%'
-        }} />
+        {!accesibilidad.altoContraste && (
+          <>
+            <div style={{
+              position: 'absolute',
+              borderRadius: '50%',
+              filter: 'blur(140px)',
+              opacity: 0.20,
+              width: '500px',
+              height: '500px',
+              background: 'rgba(46, 154, 110, 0.12)',
+              top: '-150px',
+              right: '-100px'
+            }} />
+            <div style={{
+              position: 'absolute',
+              borderRadius: '50%',
+              filter: 'blur(160px)',
+              opacity: 0.15,
+              width: '400px',
+              height: '400px',
+              background: 'rgba(46, 154, 110, 0.08)',
+              bottom: '-120px',
+              left: '-80px'
+            }} />
+            <div style={{
+              position: 'absolute',
+              borderRadius: '50%',
+              filter: 'blur(100px)',
+              opacity: 0.10,
+              width: '300px',
+              height: '300px',
+              background: 'rgba(46, 154, 110, 0.06)',
+              top: '40%',
+              left: '60%'
+            }} />
+          </>
+        )}
       </div>
 
       {/* ===== CONTENIDO ===== */}
@@ -93,7 +120,8 @@ function ConfiguracionInstructor() {
         padding: '32px 40px',
         overflowY: 'auto',
         position: 'relative',
-        zIndex: 1
+        zIndex: 1,
+        fontSize: px(15)
       }}>
         <div style={{
           maxWidth: '900px',
@@ -108,44 +136,45 @@ function ConfiguracionInstructor() {
             animation: 'fadeInDown 0.6s ease-out forwards'
           }}>
             <button
+              type="button"
               onClick={() => navigate('/instructor')}
               style={{
                 background: 'rgba(255,255,255,0.04)',
-                border: '1px solid rgba(255,255,255,0.06)',
+                border: bordeTarjeta,
                 borderRadius: '12px',
-                color: '#a8b3b0',
+                color: colorTextoSecundario,
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '6px',
-                fontSize: '14px',
+                fontSize: px(14),
                 fontFamily: 'Inter, sans-serif',
                 padding: '8px 16px',
                 transition: 'all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1)'
               }}
               onMouseEnter={(e) => {
                 e.currentTarget.style.background = 'rgba(255,255,255,0.08)';
-                e.currentTarget.style.color = '#edf2f0';
-                e.currentTarget.style.borderColor = 'rgba(46,154,110,0.2)';
+                e.currentTarget.style.color = colorTextoPrincipal;
+                e.currentTarget.style.borderColor = 'rgba(46,154,110,0.4)';
               }}
               onMouseLeave={(e) => {
                 e.currentTarget.style.background = 'rgba(255,255,255,0.04)';
-                e.currentTarget.style.color = '#a8b3b0';
-                e.currentTarget.style.borderColor = 'rgba(255,255,255,0.06)';
+                e.currentTarget.style.color = colorTextoSecundario;
+                e.currentTarget.style.borderColor = accesibilidad.altoContraste ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.06)';
               }}
             >
               <ArrowLeft size={18} strokeWidth={1.5} />
               Volver
             </button>
             <Settings size={28} strokeWidth={1.5} color="#2e9a6e" />
-            <h1 style={{ fontSize: '28px', fontWeight: '700', margin: 0, letterSpacing: '-0.5px', color: '#edf2f0' }}>
+            <h1 style={{ fontSize: px(28), fontWeight: '700', margin: 0, letterSpacing: '-0.5px', color: colorTextoPrincipal }}>
               Configuración
             </h1>
           </div>
-          <p style={{ 
-            color: '#a8b3b0', 
-            fontSize: '15px', 
-            marginBottom: '28px', 
+          <p style={{
+            color: colorTextoSecundario,
+            fontSize: px(15),
+            marginBottom: '28px',
             marginLeft: '52px',
             letterSpacing: '-0.2px'
           }}>
@@ -156,8 +185,7 @@ function ConfiguracionInstructor() {
             display: 'flex',
             flexDirection: 'column',
             gap: '20px',
-            animation: 'fadeInUp 0.6s ease-out 0.1s forwards',
-            opacity: 0
+            animation: 'fadeInUp 0.6s ease-out 0.1s forwards'
           }}>
             {/* Notificaciones */}
             <div style={{
@@ -165,17 +193,17 @@ function ConfiguracionInstructor() {
               backdropFilter: 'blur(16px)',
               borderRadius: '20px',
               padding: '24px 28px',
-              border: '1px solid rgba(255,255,255,0.06)',
+              border: bordeTarjeta,
               boxShadow: '0 12px 48px rgba(0,0,0,0.3)'
             }}>
               <h2 style={{
-                fontSize: '18px',
+                fontSize: px(18),
                 fontWeight: '600',
                 marginBottom: '18px',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '10px',
-                color: '#edf2f0'
+                color: colorTextoPrincipal
               }}>
                 <Bell size={20} strokeWidth={1.5} color="#2e9a6e" />
                 Notificaciones
@@ -188,9 +216,13 @@ function ConfiguracionInstructor() {
                   padding: '10px 0',
                   borderBottom: '1px solid rgba(255,255,255,0.04)'
                 }}>
-                  <span style={{ fontSize: '15px', color: '#a8b3b0' }}>Notificaciones por correo</span>
+                  <span style={{ fontSize: px(15), color: colorTextoSecundario }}>Notificaciones por correo</span>
                   <div
-                    onClick={() => toggleSwitch(notificaciones, setNotificaciones, 'correo')}
+                    role="switch"
+                    aria-checked={notificaciones.correo}
+                    tabIndex={0}
+                    onClick={() => toggleSwitch(setNotificaciones, 'correo')}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSwitch(setNotificaciones, 'correo'); } }}
                     style={{
                       width: '48px',
                       height: '26px',
@@ -199,6 +231,7 @@ function ConfiguracionInstructor() {
                       cursor: 'pointer',
                       transition: 'all 0.3s ease',
                       position: 'relative',
+                      flexShrink: 0,
                       boxShadow: notificaciones.correo ? '0 0 20px rgba(46,154,110,0.3)' : 'none'
                     }}
                   >
@@ -212,7 +245,7 @@ function ConfiguracionInstructor() {
                       left: notificaciones.correo ? '25px' : '3px',
                       transition: 'all 0.3s ease',
                       boxShadow: '0 2px 8px rgba(0,0,0,0.3)'
-                    }}></div>
+                    }} />
                   </div>
                 </div>
                 <div style={{
@@ -222,9 +255,13 @@ function ConfiguracionInstructor() {
                   padding: '10px 0',
                   borderBottom: '1px solid rgba(255,255,255,0.04)'
                 }}>
-                  <span style={{ fontSize: '15px', color: '#a8b3b0' }}>Notificaciones push</span>
+                  <span style={{ fontSize: px(15), color: colorTextoSecundario }}>Notificaciones push</span>
                   <div
-                    onClick={() => toggleSwitch(notificaciones, setNotificaciones, 'push')}
+                    role="switch"
+                    aria-checked={notificaciones.push}
+                    tabIndex={0}
+                    onClick={() => toggleSwitch(setNotificaciones, 'push')}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSwitch(setNotificaciones, 'push'); } }}
                     style={{
                       width: '48px',
                       height: '26px',
@@ -232,7 +269,8 @@ function ConfiguracionInstructor() {
                       background: notificaciones.push ? '#2e9a6e' : 'rgba(255,255,255,0.15)',
                       cursor: 'pointer',
                       transition: 'all 0.3s ease',
-                      position: 'relative'
+                      position: 'relative',
+                      flexShrink: 0
                     }}
                   >
                     <div style={{
@@ -245,7 +283,7 @@ function ConfiguracionInstructor() {
                       left: notificaciones.push ? '25px' : '3px',
                       transition: 'all 0.3s ease',
                       boxShadow: '0 2px 8px rgba(0,0,0,0.3)'
-                    }}></div>
+                    }} />
                   </div>
                 </div>
                 <div style={{
@@ -254,9 +292,13 @@ function ConfiguracionInstructor() {
                   alignItems: 'center',
                   padding: '10px 0'
                 }}>
-                  <span style={{ fontSize: '15px', color: '#a8b3b0' }}>Recordatorios de clases</span>
+                  <span style={{ fontSize: px(15), color: colorTextoSecundario }}>Recordatorios de clases</span>
                   <div
-                    onClick={() => toggleSwitch(notificaciones, setNotificaciones, 'recordatorios')}
+                    role="switch"
+                    aria-checked={notificaciones.recordatorios}
+                    tabIndex={0}
+                    onClick={() => toggleSwitch(setNotificaciones, 'recordatorios')}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSwitch(setNotificaciones, 'recordatorios'); } }}
                     style={{
                       width: '48px',
                       height: '26px',
@@ -264,7 +306,8 @@ function ConfiguracionInstructor() {
                       background: notificaciones.recordatorios ? '#2e9a6e' : 'rgba(255,255,255,0.15)',
                       cursor: 'pointer',
                       transition: 'all 0.3s ease',
-                      position: 'relative'
+                      position: 'relative',
+                      flexShrink: 0
                     }}
                   >
                     <div style={{
@@ -277,7 +320,7 @@ function ConfiguracionInstructor() {
                       left: notificaciones.recordatorios ? '25px' : '3px',
                       transition: 'all 0.3s ease',
                       boxShadow: '0 2px 8px rgba(0,0,0,0.3)'
-                    }}></div>
+                    }} />
                   </div>
                 </div>
               </div>
@@ -289,17 +332,17 @@ function ConfiguracionInstructor() {
               backdropFilter: 'blur(16px)',
               borderRadius: '20px',
               padding: '24px 28px',
-              border: '1px solid rgba(255,255,255,0.06)',
+              border: bordeTarjeta,
               boxShadow: '0 12px 48px rgba(0,0,0,0.3)'
             }}>
               <h2 style={{
-                fontSize: '18px',
+                fontSize: px(18),
                 fontWeight: '600',
                 marginBottom: '18px',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '10px',
-                color: '#edf2f0'
+                color: colorTextoPrincipal
               }}>
                 <Eye size={20} strokeWidth={1.5} color="#2e9a6e" />
                 Accesibilidad
@@ -312,9 +355,13 @@ function ConfiguracionInstructor() {
                   padding: '10px 0',
                   borderBottom: '1px solid rgba(255,255,255,0.04)'
                 }}>
-                  <span style={{ fontSize: '15px', color: '#a8b3b0' }}>Alto contraste</span>
+                  <span style={{ fontSize: px(15), color: colorTextoSecundario }}>Alto contraste</span>
                   <div
-                    onClick={() => toggleSwitch(accesibilidad, setAccesibilidad, 'altoContraste')}
+                    role="switch"
+                    aria-checked={accesibilidad.altoContraste}
+                    tabIndex={0}
+                    onClick={() => toggleSwitch(setAccesibilidad, 'altoContraste')}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSwitch(setAccesibilidad, 'altoContraste'); } }}
                     style={{
                       width: '48px',
                       height: '26px',
@@ -322,7 +369,8 @@ function ConfiguracionInstructor() {
                       background: accesibilidad.altoContraste ? '#2e9a6e' : 'rgba(255,255,255,0.15)',
                       cursor: 'pointer',
                       transition: 'all 0.3s ease',
-                      position: 'relative'
+                      position: 'relative',
+                      flexShrink: 0
                     }}
                   >
                     <div style={{
@@ -335,7 +383,7 @@ function ConfiguracionInstructor() {
                       left: accesibilidad.altoContraste ? '25px' : '3px',
                       transition: 'all 0.3s ease',
                       boxShadow: '0 2px 8px rgba(0,0,0,0.3)'
-                    }}></div>
+                    }} />
                   </div>
                 </div>
                 <div style={{
@@ -345,9 +393,13 @@ function ConfiguracionInstructor() {
                   padding: '10px 0',
                   borderBottom: '1px solid rgba(255,255,255,0.04)'
                 }}>
-                  <span style={{ fontSize: '15px', color: '#a8b3b0' }}>Modo noche</span>
+                  <span style={{ fontSize: px(15), color: colorTextoSecundario }}>Modo noche</span>
                   <div
-                    onClick={() => toggleSwitch(accesibilidad, setAccesibilidad, 'modoNoche')}
+                    role="switch"
+                    aria-checked={accesibilidad.modoNoche}
+                    tabIndex={0}
+                    onClick={() => toggleSwitch(setAccesibilidad, 'modoNoche')}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSwitch(setAccesibilidad, 'modoNoche'); } }}
                     style={{
                       width: '48px',
                       height: '26px',
@@ -355,7 +407,8 @@ function ConfiguracionInstructor() {
                       background: accesibilidad.modoNoche ? '#2e9a6e' : 'rgba(255,255,255,0.15)',
                       cursor: 'pointer',
                       transition: 'all 0.3s ease',
-                      position: 'relative'
+                      position: 'relative',
+                      flexShrink: 0
                     }}
                   >
                     <div style={{
@@ -368,34 +421,38 @@ function ConfiguracionInstructor() {
                       left: accesibilidad.modoNoche ? '25px' : '3px',
                       transition: 'all 0.3s ease',
                       boxShadow: '0 2px 8px rgba(0,0,0,0.3)'
-                    }}></div>
+                    }} />
                   </div>
                 </div>
                 <div style={{
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
-                  padding: '10px 0'
+                  padding: '10px 0',
+                  gap: '12px',
+                  flexWrap: 'wrap'
                 }}>
-                  <span style={{ fontSize: '15px', color: '#a8b3b0' }}>Tamaño de fuente</span>
-                  <div style={{ display: 'flex', gap: '10px' }}>
+                  <span style={{ fontSize: px(15), color: colorTextoSecundario }}>Tamaño de fuente</span>
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
                     {['small', 'medium', 'large'].map(t => (
                       <button
                         key={t}
-                        onClick={() => setAccesibilidad({...accesibilidad, tamanoFuente: t})}
+                        type="button"
+                        onClick={() => setAccesibilidad(prev => ({ ...prev, tamanoFuente: t }))}
                         style={{
                           padding: '6px 16px',
                           borderRadius: '8px',
-                          border: accesibilidad.tamanoFuente === t ? '2px solid #2e9a6e' : '1px solid rgba(255,255,255,0.06)',
+                          border: accesibilidad.tamanoFuente === t ? '2px solid #2e9a6e' : bordeTarjeta,
                           background: accesibilidad.tamanoFuente === t ? 'rgba(46,154,110,0.15)' : 'rgba(255,255,255,0.04)',
-                          color: accesibilidad.tamanoFuente === t ? '#edf2f0' : '#a8b3b0',
+                          color: accesibilidad.tamanoFuente === t ? colorTextoPrincipal : colorTextoSecundario,
                           cursor: 'pointer',
                           fontFamily: 'Inter, sans-serif',
-                          fontSize: t === 'small' ? '12px' : t === 'medium' ? '14px' : '16px',
-                          transition: 'all 0.3s ease'
+                          fontSize: t === 'small' ? '12px' : t === 'medium' ? '15px' : '19px',
+                          fontWeight: accesibilidad.tamanoFuente === t ? 700 : 500,
+                          transition: 'all 0.2s ease'
                         }}
                       >
-                        {t === 'small' ? 'A' : t === 'medium' ? 'A' : 'A'}
+                        A
                       </button>
                     ))}
                   </div>
@@ -409,70 +466,88 @@ function ConfiguracionInstructor() {
               backdropFilter: 'blur(16px)',
               borderRadius: '20px',
               padding: '24px 28px',
-              border: '1px solid rgba(255,255,255,0.06)',
+              border: bordeTarjeta,
               boxShadow: '0 12px 48px rgba(0,0,0,0.3)'
             }}>
               <h2 style={{
-                fontSize: '18px',
+                fontSize: px(18),
                 fontWeight: '600',
                 marginBottom: '18px',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '10px',
-                color: '#edf2f0'
+                color: colorTextoPrincipal
               }}>
                 <UserCog size={20} strokeWidth={1.5} color="#2e9a6e" />
                 Cuenta
               </h2>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <div style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '10px 0',
-                  borderBottom: '1px solid rgba(255,255,255,0.04)',
-                  cursor: 'pointer',
-                  transition: 'all 0.3s ease'
-                }}
-                onMouseEnter={(e) => e.currentTarget.style.color = '#edf2f0'}
-                onMouseLeave={(e) => e.currentTarget.style.color = '#a8b3b0'}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => navigate('/mi-perfil')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') navigate('/mi-perfil'); }}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '10px 0',
+                    borderBottom: '1px solid rgba(255,255,255,0.04)',
+                    cursor: 'pointer',
+                    color: colorTextoSecundario,
+                    transition: 'all 0.3s ease'
+                  }}
+                  onMouseEnter={(e) => e.currentTarget.style.color = colorTextoPrincipal}
+                  onMouseLeave={(e) => e.currentTarget.style.color = colorTextoSecundario}
                 >
-                  <span style={{ fontSize: '15px', color: 'inherit', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span style={{ fontSize: px(15), color: 'inherit', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <Mail size={18} strokeWidth={1.5} />
                     Cambiar correo
                   </span>
                   <ChevronRight size={18} strokeWidth={1.5} color="#6a7a75" />
                 </div>
-                <div style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '10px 0',
-                  borderBottom: '1px solid rgba(255,255,255,0.04)',
-                  cursor: 'pointer',
-                  transition: 'all 0.3s ease'
-                }}
-                onMouseEnter={(e) => e.currentTarget.style.color = '#edf2f0'}
-                onMouseLeave={(e) => e.currentTarget.style.color = '#a8b3b0'}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => navigate('/mi-perfil')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') navigate('/mi-perfil'); }}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '10px 0',
+                    borderBottom: '1px solid rgba(255,255,255,0.04)',
+                    cursor: 'pointer',
+                    color: colorTextoSecundario,
+                    transition: 'all 0.3s ease'
+                  }}
+                  onMouseEnter={(e) => e.currentTarget.style.color = colorTextoPrincipal}
+                  onMouseLeave={(e) => e.currentTarget.style.color = colorTextoSecundario}
                 >
-                  <span style={{ fontSize: '15px', color: 'inherit', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span style={{ fontSize: px(15), color: 'inherit', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <Shield size={18} strokeWidth={1.5} />
                     Cambiar contraseña
                   </span>
                   <ChevronRight size={18} strokeWidth={1.5} color="#6a7a75" />
                 </div>
-                <div style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '10px 0',
-                  cursor: 'pointer',
-                  transition: 'all 0.3s ease'
-                }}
-                onMouseEnter={(e) => e.currentTarget.style.color = '#edf2f0'}
-                onMouseLeave={(e) => e.currentTarget.style.color = '#a8b3b0'}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => navigate('/mi-perfil')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') navigate('/mi-perfil'); }}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '10px 0',
+                    cursor: 'pointer',
+                    color: colorTextoSecundario,
+                    transition: 'all 0.3s ease'
+                  }}
+                  onMouseEnter={(e) => e.currentTarget.style.color = colorTextoPrincipal}
+                  onMouseLeave={(e) => e.currentTarget.style.color = colorTextoSecundario}
                 >
-                  <span style={{ fontSize: '15px', color: 'inherit', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span style={{ fontSize: px(15), color: 'inherit', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <Smartphone size={18} strokeWidth={1.5} />
                     Dispositivos conectados
                   </span>

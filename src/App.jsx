@@ -42,20 +42,24 @@ import EstadisticasAdmin from './pages/EstadisticasAdmin';
 import IAAdmin from './pages/IAAdmin';
 import ConfiguracionAdmin from './pages/ConfiguracionAdmin';
 
+const API_HOST = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'localhost';
+const API_URL = `http://${API_HOST}:3000`;
+
 function RutaProtegida({ roles }) {
   const [estado, setEstado] = useState('cargando');
   const [rolUsuario, setRolUsuario] = useState(null);
 
   useEffect(() => {
     let activa = true;
-    fetch('/api/auth/me', { credentials: 'include' })
+    fetch(`${API_URL}/api/auth/me`, { credentials: 'include' })
       .then((respuesta) => {
         if (!respuesta.ok) throw new Error('Sin sesión');
         return respuesta.json();
       })
       .then((datos) => {
         if (!activa) return;
-        setRolUsuario(datos.usuario?.rol || null);
+        const rol = datos.usuario?.rol || datos.rol || null;
+        setRolUsuario(rol);
         setEstado('autenticado');
       })
       .catch(() => {
@@ -81,6 +85,11 @@ function App() {
               <Route path="/" element={<Bienvenida />} />
               <Route path="/login" element={<Login />} />
 
+              {/* Perfil universal para cualquier rol autenticado */}
+              <Route element={<RutaProtegida roles={['aprendiz', 'instructor', 'administrador']} />}>
+                <Route path="/mi-perfil" element={<MiPerfil />} />
+              </Route>
+
               {/* Aprendiz */}
               <Route element={<RutaProtegida roles={['aprendiz']} />}>
                 <Route path="/aprendiz" element={<DashboardAprendiz />} />
@@ -104,6 +113,7 @@ function App() {
                 <Route path="/instructor/estadisticas" element={<EstadisticasInstructor />} />
                 <Route path="/instructor/ia" element={<IAInstructor />} />
                 <Route path="/instructor/experiencia" element={<ExperienciaDUA />} />
+                <Route path="/instructor/perfil" element={<MiPerfil />} />
                 <Route path="/instructor/configuracion" element={<ConfiguracionInstructor />} />
               </Route>
 
@@ -116,8 +126,39 @@ function App() {
                 <Route path="/administrador/fichas" element={<FichasAdmin />} />
                 <Route path="/administrador/estadisticas" element={<EstadisticasAdmin />} />
                 <Route path="/administrador/ia" element={<IAAdmin />} />
+                <Route path="/administrador/perfil" element={<MiPerfil />} />
                 <Route path="/administrador/configuracion" element={<ConfiguracionAdmin />} />
               </Route>
+
+              {/* Ruta de respaldo si no coincide ninguna URL */}
+              <Route
+                path="*"
+                element={
+                  <main style={{ minHeight: '100vh', background: '#080c0a', color: '#edf2f0', display: 'grid', placeItems: 'center', padding: 24, textAlign: 'center' }}>
+                    <div style={{ maxWidth: 460 }}>
+                      <h1 style={{ fontSize: 28, marginBottom: 10 }}>Ruta no encontrada</h1>
+                      <p style={{ color: '#a8b3b0', marginBottom: 20 }}>
+                        Esta dirección no existe o no pertenece a tu sesión actual.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => window.location.assign('/')}
+                        style={{
+                          padding: '10px 18px',
+                          borderRadius: 12,
+                          border: 'none',
+                          background: '#18794e',
+                          color: '#ffffff',
+                          fontWeight: 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Ir al inicio
+                      </button>
+                    </div>
+                  </main>
+                }
+              />
             </Routes>
 
             {/* Componentes flotantes globales */}

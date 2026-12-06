@@ -1,194 +1,462 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from '../context/ThemeContext';
-import { 
-  Mic, MicOff, User, Lock, Eye, EyeOff, ArrowRight, Keyboard,
-  ShieldCheck, AlertCircle, Check, Fingerprint, RefreshCw,
-  Mail, KeyRound, Target, MousePointerClick, ArrowLeft
+import {
+  Hand, Camera, CameraOff, Eye, EyeOff, ArrowRight, Keyboard,
+  ShieldCheck, AlertCircle, Check, RefreshCw,
+  Mail, KeyRound, Target, MousePointerClick, ArrowLeft, Sparkles, Volume2, Mic
 } from 'lucide-react';
 
+const API_HOST = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : '127.0.0.1';
+const API_URL = `http://${API_HOST}:3000`;
+
 const PUNTOS_DISPONIBLES = [
-  { id: 1, x: 25, y: 25 },
-  { id: 2, x: 75, y: 25 },
-  { id: 3, x: 25, y: 75 },
-  { id: 4, x: 75, y: 75 },
+  { id: 1, x: 22, y: 24 },
+  { id: 2, x: 78, y: 24 },
+  { id: 3, x: 22, y: 76 },
+  { id: 4, x: 78, y: 76 },
   { id: 5, x: 50, y: 50 },
 ];
+
+function serializarPatron(puntos) {
+  if (!Array.isArray(puntos)) return '';
+  return puntos.map((p) => `${p.id}x${p.toques}`).join('-');
+}
+
+function normalizarCorreoDictado(texto) {
+  if (!texto) return '';
+  let limpio = texto
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+arroba\s+/g, '@')
+    .replace(/\barroba\b/g, '@')
+    .replace(/\s+guion\s+bajo\s+|\s+raya\s+al\s+piso\s+/g, '_')
+    .replace(/\s+guion(\s+medio)?\s+/g, '-')
+    .replace(/\s+punto\s+/g, '.')
+    .replace(/\bpunto\b/g, '.')
+    .replace(/\s+/g, '')
+    .replace(/\.+/g, '.')
+    .replace(/@\.+/g, '@')
+    .replace(/\.@+/g, '@')
+    .trim();
+
+  if (!limpio.includes('@')) {
+    const dominios = ['gmail.com', 'hotmail.com', 'outlook.com', 'yahoo.com', 'sena.edu.co', 'misena.edu.co'];
+    for (const dom of dominios) {
+      if (limpio.endsWith(dom) && limpio.length > dom.length) {
+        const usuarioParte = limpio.slice(0, -dom.length).replace(/\.+$/, '');
+        if (usuarioParte) {
+          limpio = `${usuarioParte}@${dom}`;
+          break;
+        }
+      }
+    }
+  }
+
+  return limpio;
+}
 
 function Login() {
   const navigate = useNavigate();
   const { modoOscuro } = useTheme();
-  
-  const [metodo, setMetodo] = useState('voz');
+
+  const [metodo, setMetodo] = useState('senas');
   const [mensajeError, setMensajeError] = useState('');
   const [mensajeExito, setMensajeExito] = useState('');
-  
-  // Modo Voz
-  const [estadoVoz, setEstadoVoz] = useState('listo');
-  const [nivelAudio, setNivelAudio] = useState(0);
-  const [progresoVoz, setProgresoVoz] = useState(0);
-  
+  const [enviando, setEnviando] = useState(false);
+  const [vozActiva, setVozActiva] = useState(true);
+
+  // Modo Señas (MediaPipe Hands + KNN)
+  const [correoSena, setCorreoSena] = useState('');
+  const [camaraActiva, setCamaraActiva] = useState(false);
+  const [camaraLista, setCamaraLista] = useState(false);
+  const [iaLista, setIaLista] = useState(false);
+  const [landmarks, setLandmarks] = useState([]);
+  const [senaDetectada, setSenaDetectada] = useState('');
+  const [confianzaSena, setConfianzaSena] = useState(0);
+  const [analizandoSena, setAnalizandoSena] = useState(false);
+  const [clasesCargadas, setClasesCargadas] = useState(0);
+
   // Modo Visual
+  const [correoVisual, setCorreoVisual] = useState('');
   const [puntosSeleccionados, setPuntosSeleccionados] = useState([]);
-  const [patronGuardado, setPatronGuardado] = useState(null);
-  const [modoRegistroVisual, setModoRegistroVisual] = useState(true);
-  
-  // Modo Código
+
+  // Modo Voz / Audio
+  const [correoVoz, setCorreoVoz] = useState('');
+  const [escuchandoVoz, setEscuchandoVoz] = useState(false);
+  const [transcripcionVoz, setTranscripcionVoz] = useState('');
+
+  // Modo Código / OTP
   const [emailOTP, setEmailOTP] = useState('');
-  const [codigoGenerado] = useState('');
+  const [codigoGenerado, setCodigoGenerado] = useState('');
   const [codigoIngresado, setCodigoIngresado] = useState('');
-  const [pasoOTP] = useState(1);
-  
+  const [pasoOTP, setPasoOTP] = useState(1);
+
   // Modo Clásico
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [mostrarContraseña, setMostrarContraseña] = useState(false);
 
-  const mediaStreamRef = useRef(null);
-  const audioContextRef = useRef(null);
-  const analyserRef = useRef(null);
-  const intervalRef = useRef(null);
-  const vozSostenidaRef = useRef(0);
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const streamRef = useRef(null);
+  const animationRef = useRef(null);
+  const handsRef = useRef(null);
+  const knnClassifierRef = useRef(null);
+  const otpInputRef = useRef(null);
+  const recognitionRef = useRef(null);
 
-  // ===== FUNCIÓN HABLAR =====
-  const hablar = (texto) => {
-    return new Promise((resolve) => {
-      if (!window.speechSynthesis) { resolve(); return; }
+  const hablarTexto = (texto, forzar = false) => {
+    try {
+      if (!forzar && !vozActiva) return;
+      if (!texto || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(texto);
-      utterance.lang = 'es-ES';
-      utterance.rate = 1;
-      let resuelto = false;
-      const terminar = () => {
-        if (!resuelto) { resuelto = true; resolve(); }
-      };
-      utterance.onend = terminar;
-      utterance.onerror = terminar;
-      setTimeout(terminar, 6000);
+      utterance.lang = 'es-CO';
+      utterance.rate = 0.95;
       window.speechSynthesis.speak(utterance);
-    });
+    } catch (_) {}
   };
 
-  // ===== DETENER MICRÓFONO =====
-  const detenerMicrofono = () => {
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
+  const reportarError = (texto) => {
+    setMensajeError(texto);
+    hablarTexto(`Aviso: ${texto}`);
+  };
+
+  const reportarExito = (texto, extraVoz = '') => {
+    setMensajeExito(texto);
+    hablarTexto(extraVoz ? `${texto}. ${extraVoz}` : texto);
+  };
+
+  useEffect(() => {
+    if (pasoOTP === 2) {
+      const timer = setTimeout(() => {
+        otpInputRef.current?.focus();
+      }, 60);
+      return () => clearTimeout(timer);
     }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      mediaStreamRef.current = null;
+  }, [pasoOTP]);
+
+  // ===== CARGAR TFJS + KNN + MEDIAPIPE Y MODELO ENTRENADO =====
+  useEffect(() => {
+    let cancelado = false;
+
+    const cargarLibreriasIA = async () => {
+      try {
+        if (!window.tf) {
+          await new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js';
+            s.onload = resolve;
+            s.onerror = reject;
+            document.head.appendChild(s);
+          });
+        }
+        if (!window.knnClassifier) {
+          await new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = 'https://cdn.jsdelivr.net/npm/@tensorflow-models/knn-classifier@1.2.4/dist/knn-classifier.min.js';
+            s.onload = resolve;
+            s.onerror = reject;
+            document.head.appendChild(s);
+          });
+        }
+        if (!window.Hands) {
+          await new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js';
+            s.crossOrigin = 'anonymous';
+            s.onload = resolve;
+            s.onerror = reject;
+            document.head.appendChild(s);
+          });
+        }
+
+        if (cancelado) return;
+
+        knnClassifierRef.current = window.knnClassifier.create();
+
+        const aplicarDataset = (datasetObj) => {
+          const tensorDataset = {};
+          Object.keys(datasetObj).forEach((key) => {
+            const arr = datasetObj[key];
+            if (Array.isArray(arr) && arr.length >= 63) {
+              tensorDataset[key] = window.tf.tensor2d(arr, [Math.floor(arr.length / 63), 63]);
+            }
+          });
+          knnClassifierRef.current.setClassifierDataset(tensorDataset);
+          setClasesCargadas(Object.keys(tensorDataset).length);
+        };
+
+        const guardado = localStorage.getItem('modeloSeñasDataset');
+        if (guardado) {
+          aplicarDataset(JSON.parse(guardado));
+        } else {
+          try {
+            const response = await fetch('/modelo-senas.json');
+            if (response.ok) {
+              const data = await response.json();
+              if (data.dataset) {
+                aplicarDataset(data.dataset);
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (!cancelado) setIaLista(true);
+      } catch (error) {
+        console.error('Error al cargar librerías de IA:', error);
+        if (!cancelado) setIaLista(false);
+      }
+    };
+
+    cargarLibreriasIA();
+    return () => {
+      cancelado = true;
+    };
+  }, []);
+
+  // ===== INICIALIZAR MEDIAPIPE HANDS =====
+  useEffect(() => {
+    if (!camaraActiva || !iaLista || !window.Hands) return;
+
+    const hands = new window.Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`,
+    });
+
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.6,
+      minTrackingConfidence: 0.6,
+    });
+
+    hands.onResults((results) => {
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        setLandmarks(results.multiHandLandmarks[0]);
+      } else {
+        setLandmarks([]);
+      }
+    });
+
+    handsRef.current = hands;
+    return () => {
+      handsRef.current = null;
+      setLandmarks([]);
+    };
+  }, [camaraActiva, iaLista]);
+
+  // ===== LOOP DE PROCESAMIENTO DE FRAMES =====
+  useEffect(() => {
+    if (!camaraActiva || !camaraLista || !handsRef.current) return;
+
+    const procesarFrame = async () => {
+      if (videoRef.current && handsRef.current && videoRef.current.readyState >= 2) {
+        try {
+          await handsRef.current.send({ image: videoRef.current });
+        } catch (_) {}
+      }
+      animationRef.current = requestAnimationFrame(procesarFrame);
+    };
+
+    procesarFrame();
+    return () => {
+      if (animationRef.current) cancelAnimationFrame(animationRef.current);
+    };
+  }, [camaraActiva, camaraLista]);
+
+  // ===== DIBUJAR LANDMARKS EN CANVAS =====
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    if (landmarks.length === 0) return;
+
+    const conexiones = [
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [0, 5], [5, 6], [6, 7], [7, 8],
+      [5, 9], [9, 10], [10, 11], [11, 12],
+      [9, 13], [13, 14], [14, 15], [15, 16],
+      [13, 17], [17, 18], [18, 19], [19, 20],
+      [0, 17],
+    ];
+
+    conexiones.forEach(([a, b]) => {
+      const p1 = landmarks[a];
+      const p2 = landmarks[b];
+      ctx.beginPath();
+      ctx.moveTo(p1.x * canvas.width, p1.y * canvas.height);
+      ctx.lineTo(p2.x * canvas.width, p2.y * canvas.height);
+      ctx.strokeStyle = 'rgba(46, 154, 110, 0.9)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    });
+
+    landmarks.forEach((lm, idx) => {
+      const x = lm.x * canvas.width;
+      const y = lm.y * canvas.height;
+      ctx.beginPath();
+      ctx.arc(x, y, idx === 0 ? 8 : 5, 0, Math.PI * 2);
+      ctx.fillStyle = idx === 0 ? '#f39c12' : '#2e9a6e';
+      ctx.fill();
+    });
+  }, [landmarks]);
+
+  // ===== CONTROL DE CÁMARA =====
+  const activarCamaraSenas = async () => {
+    setMensajeError('');
+    setMensajeExito('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 640, height: 480, facingMode: 'user' },
+      });
+      streamRef.current = stream;
+      setCamaraActiva(true);
+      hablarTexto('Cámara activada para lenguaje de señas.');
+    } catch (error) {
+      console.error('Error al activar cámara:', error);
+      reportarError('No se pudo acceder a la cámara. Verifica los permisos del navegador.');
     }
-    if (audioContextRef.current) {
-      try { audioContextRef.current.close(); } catch(e) {}
-      audioContextRef.current = null;
+  };
+
+  useEffect(() => {
+    if (camaraActiva && streamRef.current && videoRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      videoRef.current.play()
+        .then(() => setCamaraLista(true))
+        .catch((err) => console.error('Error al reproducir video:', err));
     }
-    analyserRef.current = null;
-    setNivelAudio(0);
-    setProgresoVoz(0);
+  }, [camaraActiva]);
+
+  const detenerCamaraSenas = () => {
+    if (animationRef.current) {
+      cancelAnimationFrame(animationRef.current);
+      animationRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setCamaraActiva(false);
+    setCamaraLista(false);
+    setLandmarks([]);
+  };
+
+  const detenerDictadoVoz = () => {
+    try {
+      recognitionRef.current?.stop();
+    } catch (_) {}
+    recognitionRef.current = null;
+    setEscuchandoVoz(false);
   };
 
   useEffect(() => {
     return () => {
-      detenerMicrofono();
+      detenerCamaraSenas();
+      detenerDictadoVoz();
       if (window.speechSynthesis) window.speechSynthesis.cancel();
     };
   }, []);
 
-  // ===== MODO VOZ =====
-  const iniciarModoVoz = async () => {
-    setMensajeError('');
-    setMensajeExito('');
-    setEstadoVoz('hablando');
-    setProgresoVoz(0);
-    vozSostenidaRef.current = 0;
+  const obtenerTensorDeLandmarks = (lms) => {
+    const baseX = lms[0].x;
+    const baseY = lms[0].y;
+    const baseZ = lms[0].z || 0;
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-
-      const audioContext = new (window.AudioContext || window.webkitAudioContext)();
-      audioContextRef.current = audioContext;
-      const source = audioContext.createMediaStreamSource(stream);
-      const analyser = audioContext.createAnalyser();
-      analyser.fftSize = 512;
-      analyser.smoothingTimeConstant = 0.3;
-      analyserRef.current = analyser;
-      source.connect(analyser);
-
-      await hablar('Por favor, di claramente: Mi voz es mi llave.');
-      await new Promise(r => setTimeout(r, 300));
-
-      setEstadoVoz('escuchando');
-      empezarAEscuchar();
-    } catch (error) {
-      console.error('Error:', error);
-      setMensajeError('No se pudo acceder al micrófono. Verifica los permisos.');
-      setEstadoVoz('listo');
-    }
+    const datosPlanos = [];
+    lms.forEach((pt) => {
+      datosPlanos.push(pt.x - baseX);
+      datosPlanos.push(pt.y - baseY);
+      datosPlanos.push((pt.z || 0) - baseZ);
+    });
+    return window.tf.tensor1d(datosPlanos);
   };
 
-  const empezarAEscuchar = () => {
-    const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
-    let contadorTotal = 0;
+  const capturarYValidarSena = async () => {
+    setMensajeError('');
+    setMensajeExito('');
 
-    intervalRef.current = setInterval(() => {
-      if (!analyserRef.current) return;
-      analyserRef.current.getByteFrequencyData(dataArray);
-      const parteVoz = dataArray.slice(0, Math.floor(dataArray.length / 4));
-      const promedio = parteVoz.reduce((a, b) => a + b, 0) / parteVoz.length;
-      setNivelAudio(promedio);
+    const correoLimpio = correoSena.trim().toLowerCase();
+    if (!correoLimpio || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoLimpio)) {
+      reportarError('Escribe primero un correo válido para identificar tu cuenta.');
+      return;
+    }
 
-      if (promedio > 25) {
-        vozSostenidaRef.current += 0.1;
-      } else {
-        vozSostenidaRef.current = Math.max(0, vozSostenidaRef.current - 0.05);
-      }
+    if (!camaraActiva || landmarks.length === 0) {
+      reportarError('Activa la cámara y coloca tu mano visible frente al lente.');
+      return;
+    }
 
-      setProgresoVoz(Math.min((vozSostenidaRef.current / 1.5) * 100, 100));
-      contadorTotal += 0.1;
+    if (!knnClassifierRef.current || knnClassifierRef.current.getNumClasses() === 0) {
+      reportarError('No hay muestras de señas cargadas. Entrena o importa un modelo de señas primero.');
+      return;
+    }
 
-      if (vozSostenidaRef.current >= 1.5) {
-        if (intervalRef.current) clearInterval(intervalRef.current);
-        verificarVozExitosa();
+    setAnalizandoSena(true);
+    setEnviando(true);
+
+    try {
+      const tensor = obtenerTensorDeLandmarks(landmarks);
+      const res = await knnClassifierRef.current.predictClass(tensor);
+      tensor.dispose();
+
+      const etiqueta = res?.label ? String(res.label).trim().toUpperCase() : '';
+      const confianza = etiqueta && res?.confidences ? Number(res.confidences[res.label] || 0) : 0;
+
+      setSenaDetectada(etiqueta || '?');
+      setConfianzaSena(Math.round(confianza * 100));
+
+      if (!etiqueta || confianza < 0.35) {
+        reportarError('No se pudo identificar claramente tu seña. Mantén la postura firme e inténtalo de nuevo.');
         return;
       }
 
-      if (contadorTotal >= 8) {
-        if (intervalRef.current) clearInterval(intervalRef.current);
-        verificarVozFallida();
+      const resp = await fetch(`${API_URL}/api/auth/login-sena`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          correo: correoLimpio,
+          senaDetectada: etiqueta,
+        }),
+      });
+
+      const data = await resp.json();
+
+      if (!resp.ok) {
+        reportarError(data.mensaje || 'No se pudo validar tu seña clave.');
+        return;
       }
-    }, 100);
+
+      detenerCamaraSenas();
+      const destinoCorreo = data.correo || correoLimpio;
+      setEmailOTP(destinoCorreo);
+      setCodigoIngresado('');
+      setPasoOTP(2);
+      reportarExito(
+        data.mensaje || 'Seña validada. Te enviamos un código de verificación a tu correo.',
+        `Revisa tu correo ${destinoCorreo} e ingresa el código de 6 dígitos.`
+      );
+    } catch (error) {
+      console.error('Error al validar login por señas:', error);
+      reportarError('No se pudo conectar con el servidor para validar la seña.');
+    } finally {
+      setAnalizandoSena(false);
+      setEnviando(false);
+    }
   };
 
-  const verificarVozExitosa = async () => {
-    setEstadoVoz('verificando');
-    detenerMicrofono();
-    setMensajeError('La voz aún no está vinculada a tu cuenta. Ingresa con correo y contraseña.');
-    setEstadoVoz('listo');
-    await hablar('La validación por voz todavía no está vinculada a tu cuenta. Ingresa con correo y contraseña.');
-  };
-
-  const verificarVozFallida = async () => {
-    detenerMicrofono();
-    setEstadoVoz('listo');
-    setMensajeError('No se detectó tu voz. Di la frase más fuerte y claro.');
-    await hablar('No se detectó tu voz. Intenta de nuevo.');
-  };
-
-  const detenerEscucha = () => {
-    detenerMicrofono();
-    setEstadoVoz('listo');
-    setMensajeError('');
-  };
-
-  // ===== MODO VISUAL =====
+  // ===== MODO VISUAL (PATRÓN TIPO CELULAR) =====
   const registrarToque = (puntoId) => {
-    setPuntosSeleccionados(prev => {
-      const existente = prev.find(p => p.id === puntoId);
+    setPuntosSeleccionados((prev) => {
+      const existente = prev.find((p) => p.id === puntoId);
       if (existente) {
-        if (existente.toques >= 3) return prev.filter(p => p.id !== puntoId);
-        return prev.map(p => p.id === puntoId ? { ...p, toques: p.toques + 1 } : p);
+        if (existente.toques >= 3) return prev.filter((p) => p.id !== puntoId);
+        return prev.map((p) => (p.id === puntoId ? { ...p, toques: p.toques + 1 } : p));
       } else {
         if (prev.length >= 3) return prev;
         return [...prev, { id: puntoId, toques: 1 }];
@@ -196,58 +464,315 @@ function Login() {
     });
   };
 
-  const confirmarPatron = () => {
-    if (puntosSeleccionados.length < 3) {
-      setMensajeError('Selecciona al menos 3 puntos.');
+  const confirmarPatron = async () => {
+    setMensajeError('');
+    setMensajeExito('');
+
+    const correoLimpio = correoVisual.trim().toLowerCase();
+    if (!correoLimpio || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoLimpio)) {
+      reportarError('Escribe primero el correo de tu cuenta.');
       return;
     }
-    if (modoRegistroVisual) {
-      setPatronGuardado([...puntosSeleccionados]);
-      setMensajeExito('¡Patrón registrado!');
-      setModoRegistroVisual(false);
-      setTimeout(() => { setPuntosSeleccionados([]); setMensajeExito(''); }, 3000);
-    } else {
-      if (!patronGuardado) { setMensajeError('No hay patrón guardado.'); return; }
-      const coincide = JSON.stringify(puntosSeleccionados) === JSON.stringify(patronGuardado);
-      if (coincide) {
-        setMensajeError('El patrón visual aún no está vinculado a tu cuenta. Ingresa con correo y contraseña.');
+
+    if (puntosSeleccionados.length < 3) {
+      reportarError('Selecciona al menos 3 puntos.');
+      return;
+    }
+
+    setEnviando(true);
+    try {
+      const resp = await fetch(`${API_URL}/api/auth/login-visual`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          correo: correoLimpio,
+          patron: serializarPatron(puntosSeleccionados),
+        }),
+      });
+
+      const data = await resp.json();
+
+      if (!resp.ok) {
+        reportarError(data.mensaje || 'No se pudo validar el patrón visual.');
         setPuntosSeleccionados([]);
-      } else {
-        setMensajeError('Patrón incorrecto.');
-        setPuntosSeleccionados([]);
+        return;
       }
+
+      const destinoCorreo = data.correo || correoLimpio;
+      setPuntosSeleccionados([]);
+      setEmailOTP(destinoCorreo);
+      setCodigoIngresado('');
+      setPasoOTP(2);
+      reportarExito(
+        data.mensaje || 'Patrón visual validado. Te enviamos un código de verificación a tu correo.',
+        `Revisa tu correo ${destinoCorreo} e ingresa el código de 6 dígitos.`
+      );
+    } catch (error) {
+      console.error('Error en login visual:', error);
+      reportarError('No se pudo conectar con el servidor para validar el patrón visual.');
+    } finally {
+      setEnviando(false);
     }
   };
 
-  // ===== MODO CÓDIGO =====
-  const generarCodigoOTP = () => {
-    if (!emailOTP || !emailOTP.includes('@')) { setMensajeError('Correo inválido.'); return; }
-    setMensajeError('El envío real de códigos aún no está configurado. Ingresa con correo y contraseña.');
+  // ===== MODO VOZ / AUDIO =====
+  const iniciarDictadoCorreo = () => {
+    setMensajeError('');
+    setMensajeExito('');
+
+    const SpeechRec =
+      typeof window !== 'undefined' &&
+      (window.SpeechRecognition || window.webkitSpeechRecognition);
+
+    if (!SpeechRec) {
+      reportarError(
+        'Este navegador no soporta dictado por voz. Escribe tu correo en el campo o usa Escuchar instrucciones.'
+      );
+      return;
+    }
+
+    detenerDictadoVoz();
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'es-CO';
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 3;
+
+      let ultimoTexto = '';
+
+      rec.onstart = () => {
+        setEscuchandoVoz(true);
+        setTranscripcionVoz('');
+        hablarTexto('Te escucho. Di tu correo, por ejemplo: sebastian arroba gmail punto com.');
+      };
+
+      rec.onresult = (event) => {
+        let combinado = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          combinado += event.results[i][0]?.transcript || '';
+        }
+        const dicho = combinado.trim();
+        if (!dicho) return;
+
+        ultimoTexto = dicho;
+        setTranscripcionVoz(dicho);
+
+        const correoFormateado = normalizarCorreoDictado(dicho);
+        if (correoFormateado) {
+          setCorreoVoz(correoFormateado);
+        }
+
+        if (event.results[event.results.length - 1]?.isFinal && correoFormateado) {
+          hablarTexto(`Correo detectado: ${correoFormateado}`);
+        }
+      };
+
+      rec.onerror = (event) => {
+        const codigoError = event?.error || '';
+        setEscuchandoVoz(false);
+
+        if (codigoError === 'not-allowed' || codigoError === 'service-not-allowed') {
+          reportarError(
+            'Permiso de micrófono denegado. Habilita el micrófono en el candado de la barra de direcciones y vuelve a intentar.'
+          );
+        } else if (codigoError === 'no-speech') {
+          reportarError(
+            'No se detectó voz. Acércate al micrófono y di tu correo claramente (ej. "nombre arroba gmail punto com").'
+          );
+        } else if (codigoError === 'audio-capture') {
+          reportarError(
+            'No se encontró un micrófono disponible en el equipo. Revisa la conexión o escribe tu correo.'
+          );
+        } else if (codigoError === 'network') {
+          reportarError(
+            'El servicio de reconocimiento de voz del navegador no respondió (bloqueo de red o del navegador).'
+          );
+        } else if (ultimoTexto) {
+          const correoRescate = normalizarCorreoDictado(ultimoTexto);
+          if (correoRescate) setCorreoVoz(correoRescate);
+          reportarError(
+            `Se escuchó "${ultimoTexto}", pero hubo una interrupción. Revisa el campo y completa o reintenta.`
+          );
+        } else {
+          reportarError(
+            'No se pudo escuchar el dictado. Verifica el micrófono o escribe tu correo en el cuadro.'
+          );
+        }
+      };
+
+      rec.onend = () => {
+        setEscuchandoVoz(false);
+      };
+
+      recognitionRef.current = rec;
+      rec.start();
+    } catch (err) {
+      console.error('Error al iniciar SpeechRecognition:', err);
+      setEscuchandoVoz(false);
+      reportarError(
+        'No se pudo iniciar el micrófono. Comprueba los permisos del navegador o escribe tu correo.'
+      );
+    }
   };
 
-  const verificarOTP = () => {
-    setMensajeError('El envío real de códigos aún no está configurado. Ingresa con correo y contraseña.');
+  const handleSubmitVoz = async (e) => {
+    e.preventDefault();
+    setMensajeError('');
+    setMensajeExito('');
+
+    const correoLimpio = correoVoz.trim().toLowerCase();
+    if (!correoLimpio || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoLimpio)) {
+      reportarError('Escribe o dicta un correo válido para recibir tu código.');
+      return;
+    }
+
+    setEnviando(true);
+    try {
+      const resp = await fetch(`${API_URL}/api/auth/login-voz`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          correo: correoLimpio,
+          transcripcion: transcripcionVoz.trim(),
+        }),
+      });
+
+      const data = await resp.json();
+
+      if (!resp.ok) {
+        reportarError(data.mensaje || 'No se pudo enviar el código de verificación por voz.');
+        return;
+      }
+
+      const destinoCorreo = data.correo || correoLimpio;
+      setEmailOTP(destinoCorreo);
+      setCodigoIngresado('');
+      setPasoOTP(2);
+      reportarExito(
+        data.mensaje || 'Te enviamos un código de verificación a tu correo.',
+        `Código enviado a ${destinoCorreo}. Ábrelo con tu lector de pantalla o leer en voz alta e ingresa los 6 dígitos.`
+      );
+    } catch (error) {
+      console.error('Error en login por voz:', error);
+      reportarError('No se pudo conectar con el servidor para enviar el código.');
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  // ===== MODO CÓDIGO / OTP =====
+  const generarCodigoOTP = () => {
+    if (!emailOTP || !emailOTP.includes('@')) {
+      reportarError('Correo inválido.');
+      return;
+    }
+    reportarError('El envío real de códigos aún no está configurado. Ingresa con señas, visual, voz o correo y contraseña.');
+  };
+
+  const verificarOTP = async () => {
+    setMensajeError('');
+    setMensajeExito('');
+
+    if (!/^\d{6}$/.test(codigoIngresado.trim())) {
+      reportarError('Ingresa el código de 6 dígitos.');
+      return;
+    }
+
+    setEnviando(true);
+    try {
+      const resp = await fetch(`${API_URL}/api/auth/verificar-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          correo: emailOTP,
+          codigo: codigoIngresado.trim(),
+        }),
+      });
+
+      const data = await resp.json();
+
+      if (!resp.ok) {
+        reportarError(data.mensaje || 'No se pudo verificar el código.');
+        return;
+      }
+
+      const usuarioSesion = data.usuario || data.user || data.datos || {
+        correo: emailOTP,
+        rol: data.rol || data.role || null,
+        ruta: data.ruta || null,
+      };
+
+      try {
+        localStorage.setItem('duas_usuario', JSON.stringify(usuarioSesion));
+        if (usuarioSesion?.rol) {
+          localStorage.setItem('duas_rol', String(usuarioSesion.rol));
+        }
+        window.dispatchEvent(new Event('duas-auth-changed'));
+      } catch (storageErr) {
+        console.warn('No se pudo guardar sesión en localStorage:', storageErr);
+      }
+
+      const mensajeOk = data.mensaje || 'Código verificado correctamente.';
+      setMensajeExito(mensajeOk);
+      hablarTexto(`${mensajeOk} Ingresando a tu panel.`);
+      const destino = data.ruta || data.redirectTo || '/';
+      navigate(destino, { replace: true, state: { usuario: usuarioSesion } });
+    } catch (error) {
+      console.error('Error al verificar OTP:', error);
+      reportarError('No se pudo conectar con el servidor.');
+    } finally {
+      setEnviando(false);
+    }
   };
 
   // ===== MODO CLÁSICO =====
   const handleSubmitClasico = async (e) => {
     e.preventDefault();
-    if (!email || !password) { setMensajeError('Completa todos los campos.'); return; }
+    if (!email || !password) {
+      reportarError('Completa todos los campos.');
+      return;
+    }
+
     setMensajeError('');
     setMensajeExito('');
+    setEnviando(true);
+
     try {
-      const respuesta = await fetch('/api/auth/login', {
+      const resp = await fetch(`${API_URL}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ correo: email, contrasena: password }),
+        body: JSON.stringify({
+          correo: email,
+          contrasena: password,
+        }),
       });
-      const resultado = await respuesta.json().catch(() => ({}));
-      if (!respuesta.ok) throw new Error(resultado.mensaje || 'No se pudo iniciar sesión.');
-      setMensajeExito('Ingreso correcto.');
-      navigate(resultado.ruta);
+
+      const data = await resp.json();
+
+      if (!resp.ok) {
+        reportarError(data.mensaje || 'Error al iniciar sesión.');
+        return;
+      }
+
+      const destinoCorreo = data.correo || email.trim().toLowerCase();
+      setEmailOTP(destinoCorreo);
+      setCodigoIngresado('');
+      setPasoOTP(2);
+      reportarExito(
+        data.mensaje || 'Te enviamos un código de verificación a tu correo.',
+        `Revisa tu correo ${destinoCorreo} e ingresa el código de 6 dígitos.`
+      );
     } catch (error) {
-      setMensajeError(error.message || 'No se pudo conectar con el servidor de DUAS+.');
+      console.error('Error en login clásico:', error);
+      reportarError('No se pudo conectar con el servidor.');
+    } finally {
+      setEnviando(false);
     }
   };
 
@@ -265,7 +790,7 @@ function Login() {
       color: textColor, alignItems: 'center', justifyContent: 'center', padding: '24px',
       fontFamily: 'var(--fuente, Inter, sans-serif)', position: 'relative', overflow: 'hidden'
     }}>
-      
+
       <div style={{
         position: 'fixed', inset: 0, zIndex: 0, pointerEvents: 'none',
         background: `radial-gradient(circle at 50% 50%, rgba(46, 154, 110, ${isDark ? 0.15 : 0.05}) 0%, transparent 60%)`
@@ -273,7 +798,13 @@ function Login() {
 
       {/* Botón volver a bienvenida */}
       <button
-        onClick={() => navigate('/')}
+        type="button"
+        aria-label="Volver a la página principal"
+        onClick={() => {
+          detenerCamaraSenas();
+          detenerDictadoVoz();
+          navigate('/');
+        }}
         style={{
           position: 'fixed', top: '24px', left: '24px', zIndex: 10,
           display: 'flex', alignItems: 'center', gap: '6px',
@@ -289,7 +820,7 @@ function Login() {
       </button>
 
       {/* Contenedor principal */}
-      <div style={{
+      <main style={{
         position: 'relative', zIndex: 1, width: '100%', maxWidth: '660px',
         background: cardBg, backdropFilter: 'blur(24px)', borderRadius: '24px',
         padding: '40px 36px', border: `1px solid ${borderColor}`,
@@ -304,25 +835,65 @@ function Login() {
               Acceso a DUAS+
             </h1>
           </div>
-          <p style={{ color: textMuted, fontSize: '13px', margin: 0 }}>
+          <p style={{ color: textMuted, fontSize: '13px', margin: '0 0 10px 0' }}>
             Elige tu método. Nos adaptamos a ti.
           </p>
+          <button
+            type="button"
+            aria-pressed={vozActiva}
+            aria-label={vozActiva ? 'Desactivar lectura en voz alta' : 'Activar lectura en voz alta'}
+            onClick={() => {
+              const siguiente = !vozActiva;
+              setVozActiva(siguiente);
+              if (!siguiente && window.speechSynthesis) {
+                window.speechSynthesis.cancel();
+              } else if (siguiente) {
+                hablarTexto('Lectura en voz alta activada.', true);
+              }
+            }}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: '6px',
+              padding: '6px 12px', borderRadius: '999px',
+              border: `1px solid ${vozActiva ? 'rgba(46, 154, 110, 0.45)' : borderColor}`,
+              background: vozActiva ? 'rgba(46, 154, 110, 0.14)' : inputBg,
+              color: vozActiva ? '#2e9a6e' : textMuted,
+              fontSize: '12px', fontWeight: 600, cursor: 'pointer'
+            }}
+          >
+            <Volume2 size={14} /> {vozActiva ? 'Voz guía activa' : 'Voz guía apagada'}
+          </button>
         </div>
 
-        <div style={{
-          display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', 
-          marginBottom: '22px', background: inputBg,
-          padding: '6px', borderRadius: '14px', border: `1px solid ${borderColor}`
-        }}>
+        <div
+          role="tablist"
+          aria-label="Métodos de inicio de sesión"
+          style={{
+            display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px',
+            marginBottom: '22px', background: inputBg,
+            padding: '6px', borderRadius: '14px', border: `1px solid ${borderColor}`
+          }}
+        >
           {[
-            { key: 'voz', label: 'Voz', icon: Mic },
+            { key: 'senas', label: 'Señas', icon: Hand },
             { key: 'visual', label: 'Visual', icon: Target },
-            { key: 'codigo', label: 'Código', icon: Mail },
+            { key: 'voz', label: 'Voz', icon: Volume2 },
             { key: 'clasico', label: 'Clásico', icon: Keyboard },
           ].map(({ key, label, icon: Icon }) => (
             <button
               key={key}
-              onClick={() => { setMetodo(key); setMensajeError(''); setMensajeExito(''); detenerEscucha(); }}
+              type="button"
+              role="tab"
+              aria-selected={metodo === key}
+              onClick={() => {
+                setMetodo(key);
+                setPasoOTP(1);
+                setCodigoIngresado('');
+                setMensajeError('');
+                setMensajeExito('');
+                if (key !== 'senas') detenerCamaraSenas();
+                if (key !== 'voz') detenerDictadoVoz();
+                hablarTexto(`Método ${label} seleccionado.`);
+              }}
               style={{
                 padding: '10px 4px', borderRadius: '10px', border: 'none',
                 background: metodo === key ? '#2e9a6e' : 'transparent',
@@ -337,229 +908,559 @@ function Login() {
           ))}
         </div>
 
-        {/* ===== MODO VOZ ===== */}
-        {metodo === 'voz' && (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '18px', animation: 'fadeIn 0.5s' }}>
-            <div style={{ textAlign: 'center' }}>
-              <h2 style={{ fontSize: '16px', fontWeight: 600, color: textColor, marginBottom: '4px' }}>
-                Autenticación por Huella Vocal
-              </h2>
-              <p style={{ color: textMuted, fontSize: '13px', margin: 0 }}>
-                Di: <strong style={{ color: '#2e9a6e' }}>"Mi voz es mi llave"</strong>
-              </p>
-            </div>
-
-            <button
-              onClick={estadoVoz === 'listo' ? iniciarModoVoz : detenerEscucha}
-              disabled={estadoVoz === 'hablando' || estadoVoz === 'verificando'}
-              style={{
-                width: '120px', height: '120px', borderRadius: '50%',
-                background: (estadoVoz === 'escuchando') ? 'rgba(231, 76, 60, 0.1)' : 'linear-gradient(145deg, #1a7a4a, #2e9a6e)',
-                border: (estadoVoz === 'escuchando') ? '4px solid #e74c3c' : '4px solid transparent',
-                cursor: (estadoVoz === 'hablando' || estadoVoz === 'verificando') ? 'wait' : 'pointer',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                boxShadow: (estadoVoz === 'escuchando') ? '0 0 60px rgba(231, 76, 60, 0.4)' : '0 20px 60px rgba(46,154,110,0.3)',
-                transition: 'all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1)',
-                animation: (estadoVoz === 'escuchando') ? 'pulseMic 1.5s infinite' : 'none',
-                position: 'relative',
-                opacity: (estadoVoz === 'hablando' || estadoVoz === 'verificando') ? 0.7 : 1
-              }}
-            >
-              {(estadoVoz === 'escuchando') ? <MicOff size={52} color="#e74c3c" /> : <Mic size={52} color="#fff" />}
-              
-              {estadoVoz === 'escuchando' && nivelAudio > 15 && (
-                <div style={{
-                  position: 'absolute', inset: -10,
-                  borderRadius: '50%',
-                  border: `3px solid rgba(46, 154, 110, ${Math.min(nivelAudio / 60, 0.9)})`,
-                  transition: 'all 0.1s'
-                }} />
-              )}
-            </button>
-
-            <div style={{ textAlign: 'center', minHeight: '50px' }}>
-              {estadoVoz === 'hablando' && (
-                <p style={{ color: '#f39c12', fontWeight: 600, fontSize: '14px', margin: 0 }}>
-                  Escucha las instrucciones...
-                </p>
-              )}
-              {estadoVoz === 'escuchando' && (
-                <p style={{ color: '#e74c3c', fontWeight: 600, fontSize: '14px', margin: 0 }}>
-                  🎤 Habla ahora
-                </p>
-              )}
-              {estadoVoz === 'verificando' && (
-                <p style={{ color: '#2e9a6e', fontWeight: 600, fontSize: '14px', margin: 0 }}>
-                  Verificando huella vocal...
-                </p>
-              )}
-              {estadoVoz === 'listo' && !mensajeExito && !mensajeError && (
-                <p style={{ color: textMuted, fontSize: '13px', margin: 0 }}>
-                  Presiona el micrófono para comenzar
-                </p>
-              )}
-            </div>
-
-            {estadoVoz === 'escuchando' && (
-              <div style={{
-                width: '100%', maxWidth: '280px',
-                background: 'rgba(255,255,255,0.05)', borderRadius: '8px',
-                padding: '10px', border: `1px solid ${borderColor}`
-              }}>
-                <div style={{
-                  display: 'flex', justifyContent: 'space-between',
-                  fontSize: '11px', color: textMuted, marginBottom: '6px'
-                }}>
-                  <span>Detección de voz</span>
-                  <span>{Math.round(progresoVoz)}%</span>
-                </div>
-                <div style={{
-                  height: '8px', background: 'rgba(255,255,255,0.1)',
-                  borderRadius: '4px', overflow: 'hidden'
-                }}>
-                  <div style={{
-                    height: '100%',
-                    width: `${progresoVoz}%`,
-                    background: progresoVoz > 60 
-                      ? 'linear-gradient(90deg, #2e9a6e, #1a7a4a)' 
-                      : 'linear-gradient(90deg, #f39c12, #e67e22)',
-                    transition: 'width 0.1s, background 0.3s'
-                  }} />
-                </div>
-              </div>
-            )}
-
-            <div style={{
-              display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 14px',
-              background: inputBg, borderRadius: '10px', border: `1px solid ${borderColor}`
-            }}>
-              <Fingerprint size={14} color="#2e9a6e" />
-              <span style={{ fontSize: '11px', color: textMuted }}>
-                Tu voz es única, como tu huella
-              </span>
-            </div>
-          </div>
-        )}
-
-        {/* ===== MODO VISUAL ===== */}
-        {metodo === 'visual' && (
-          <div style={{ animation: 'fadeIn 0.5s' }}>
-            <div style={{
-              padding: '12px 16px', background: inputBg, borderRadius: '12px',
-              border: `1px solid ${borderColor}`, marginBottom: '14px'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                <Target size={16} color="#2e9a6e" />
-                <h2 style={{ fontSize: '15px', fontWeight: 600, margin: 0, color: textColor }}>
-                  {modoRegistroVisual ? 'Crea tu patrón visual' : 'Ingresa tu patrón visual'}
+        {/* ===== MODO SEÑAS ===== */}
+        {metodo === 'senas' && (
+          pasoOTP === 1 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', animation: 'fadeIn 0.5s' }}>
+              <div style={{ textAlign: 'center' }}>
+                <h2 style={{ fontSize: '16px', fontWeight: 600, color: textColor, marginBottom: '4px' }}>
+                  Autenticación por Lenguaje de Señas
                 </h2>
+                <p style={{ color: textMuted, fontSize: '13px', margin: 0 }}>
+                  Ingresa tu correo y realiza tu <strong style={{ color: '#2e9a6e' }}>seña clave</strong> frente a la cámara.
+                </p>
               </div>
-              <p style={{ color: textMuted, fontSize: '12px', margin: 0 }}>
-                {modoRegistroVisual 
-                  ? 'Toca 3 puntos sobre la imagen. Puedes dar 1, 2 o 3 toques a cada uno.'
-                  : 'Toca los mismos puntos con los mismos toques.'}
-              </p>
-            </div>
 
-            {/* IMAGEN DEL PATRÓN VISUAL — Aquí va contrasena-senas.png como fondo */}
-            <div style={{
-              position: 'relative', width: '100%', aspectRatio: '16/10',
-              borderRadius: '14px', overflow: 'hidden',
-              border: `2px solid ${borderColor}`,
-              background: 'linear-gradient(135deg, #1a7a4a 0%, #0a4a2a 100%)'
-            }}>
-              {/* Imagen del avatar haciendo la seña de contraseña */}
-              <img
-                src="/contrasena-senas.png"
-                alt="Avatar haciendo la seña de contraseña"
+              <input
+                type="email"
+                aria-label="Correo de tu cuenta para acceso por señas"
+                value={correoSena}
+                onChange={(e) => setCorreoSena(e.target.value)}
+                placeholder="Correo de tu cuenta"
                 style={{
-                  position: 'absolute', inset: 0,
-                  width: '100%', height: '100%',
-                  objectFit: 'contain',
-                  objectPosition: 'center',
-                  userSelect: 'none',
-                  pointerEvents: 'none',
-                  padding: '8px'
+                  width: '100%', padding: '12px 16px', borderRadius: '12px',
+                  border: `1px solid ${borderColor}`, background: inputBg,
+                  color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box'
                 }}
               />
 
-              {/* Puntos interactivos sobre la imagen */}
-              {PUNTOS_DISPONIBLES.map((punto) => {
-                const seleccionado = puntosSeleccionados.find(p => p.id === punto.id);
-                const toques = seleccionado ? seleccionado.toques : 0;
-                return (
+              <div style={{
+                position: 'relative', width: '100%', aspectRatio: '4/3', maxHeight: '290px',
+                borderRadius: '16px', overflow: 'hidden',
+                border: `1px solid ${borderColor}`, background: '#0a0e0c',
+                display: 'flex', alignItems: 'center', justifyContent: 'center'
+              }}>
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  style={{
+                    width: '100%', height: '100%', objectFit: 'cover',
+                    transform: 'scaleX(-1)', display: camaraActiva ? 'block' : 'none'
+                  }}
+                />
+                <canvas
+                  ref={canvasRef}
+                  width={640}
+                  height={480}
+                  style={{
+                    position: 'absolute', inset: 0, width: '100%', height: '100%',
+                    transform: 'scaleX(-1)', pointerEvents: 'none', display: camaraActiva ? 'block' : 'none'
+                  }}
+                />
+
+                {!camaraActiva && (
+                  <div style={{ textAlign: 'center', color: textMuted, padding: '24px' }}>
+                    <CameraOff size={40} strokeWidth={1.5} style={{ opacity: 0.45, marginBottom: '8px' }} />
+                    <p style={{ margin: 0, fontSize: '13px' }}>
+                      {iaLista ? 'Cámara desactivada · IA lista' : 'Cargando modelo de señas...'}
+                    </p>
+                  </div>
+                )}
+
+                {camaraActiva && (
+                  <div style={{
+                    position: 'absolute', top: '10px', right: '10px',
+                    background: 'rgba(10, 14, 12, 0.78)', border: '1px solid rgba(46, 154, 110, 0.45)',
+                    borderRadius: '10px', padding: '6px 10px', fontSize: '12px', color: '#edf2f0',
+                    display: 'flex', alignItems: 'center', gap: '6px'
+                  }}>
+                    <Sparkles size={14} color="#2e9a6e" />
+                    <span>
+                      Seña: <strong style={{ color: '#2e9a6e' }}>{senaDetectada || '—'}</strong>
+                      {senaDetectada && confianzaSena > 0 ? ` (${confianzaSena}%)` : ''}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                {!camaraActiva ? (
                   <button
-                    key={punto.id}
-                    onClick={() => registrarToque(punto.id)}
-                    disabled={puntosSeleccionados.length >= 3 && !seleccionado}
+                    type="button"
+                    onClick={activarCamaraSenas}
+                    disabled={!iaLista}
                     style={{
-                      position: 'absolute',
-                      left: `${punto.x}%`, top: `${punto.y}%`,
-                      transform: 'translate(-50%, -50%)',
-                      width: '46px', height: '46px', borderRadius: '50%',
-                      background: seleccionado ? 'rgba(46, 154, 110, 0.95)' : 'rgba(255,255,255,0.2)',
-                      border: `3px solid ${seleccionado ? '#fff' : 'rgba(255,255,255,0.6)'}`,
-                      cursor: (puntosSeleccionados.length >= 3 && !seleccionado) ? 'not-allowed' : 'pointer',
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      color: '#fff', fontSize: '15px', fontWeight: 800,
-                      transition: 'all 0.2s',
-                      boxShadow: seleccionado ? '0 0 25px rgba(46,154,110,0.9)' : '0 0 15px rgba(0,0,0,0.6)',
-                      opacity: (puntosSeleccionados.length >= 3 && !seleccionado) ? 0.3 : 1,
-                      backdropFilter: 'blur(6px)'
+                      flex: 1, padding: '13px 16px', borderRadius: '12px', border: 'none',
+                      background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                      fontSize: '14px', fontWeight: 700, cursor: iaLista ? 'pointer' : 'not-allowed',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                      opacity: iaLista ? 1 : 0.65
                     }}
                   >
-                    {toques > 0 ? `×${toques}` : ''}
+                    <Camera size={18} /> Activar cámara
                   </button>
-                );
-              })}
-            </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={detenerCamaraSenas}
+                      style={{
+                        padding: '13px 16px', borderRadius: '12px',
+                        border: `1px solid ${borderColor}`, background: 'transparent',
+                        color: textMuted, fontSize: '13px', cursor: 'pointer'
+                      }}
+                    >
+                      Apagar cámara
+                    </button>
+                    <button
+                      type="button"
+                      onClick={capturarYValidarSena}
+                      disabled={enviando || analizandoSena}
+                      style={{
+                        flex: 1.5, padding: '13px 16px', borderRadius: '12px', border: 'none',
+                        background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                        fontSize: '14px', fontWeight: 700,
+                        cursor: enviando || analizandoSena ? 'wait' : 'pointer',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                        opacity: enviando || analizandoSena ? 0.7 : 1
+                      }}
+                    >
+                      <Hand size={18} />
+                      {analizandoSena || enviando ? 'Validando seña...' : 'Validar seña y continuar'}
+                    </button>
+                  </>
+                )}
+              </div>
 
-            {/* Indicadores del patrón */}
-            <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', marginTop: '14px', flexWrap: 'wrap' }}>
-              {[0, 1, 2].map((i) => {
-                const p = puntosSeleccionados[i];
-                return (
-                  <div key={i} style={{
-                    display: 'flex', alignItems: 'center', gap: '6px',
-                    padding: '6px 12px', borderRadius: '10px',
-                    background: p ? 'rgba(46,154,110,0.15)' : inputBg,
-                    border: `1.5px solid ${p ? '#2e9a6e' : borderColor}`,
-                    fontSize: '12px', color: p ? '#2e9a6e' : textMuted, fontWeight: 600
-                  }}>
-                    <MousePointerClick size={14} />
-                    {p ? `Punto ${p.id} × ${p.toques}` : `Punto ${i + 1}: vacío`}
-                  </div>
-                );
-              })}
+              <div style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                padding: '8px 14px', background: inputBg, borderRadius: '10px',
+                border: `1px solid ${borderColor}`, fontSize: '11px', color: textMuted
+              }}>
+                <Hand size={14} color="#2e9a6e" />
+                <span>
+                  Tu seña clave es única para tu cuenta · Clases cargadas: <strong>{clasesCargadas}</strong>
+                </span>
+              </div>
             </div>
-
-            <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
-              <button
-                onClick={() => setPuntosSeleccionados([])}
+          ) : (
+            <div style={{ animation: 'fadeIn 0.5s' }}>
+              <p style={{ color: textMuted, fontSize: '13px', marginBottom: '12px', textAlign: 'center' }}>
+                Seña validada. Código enviado a: <strong style={{ color: textColor }}>{emailOTP}</strong>
+              </p>
+              <input
+                ref={otpInputRef}
+                type="text"
+                inputMode="numeric"
+                aria-label="Código de verificación de 6 dígitos"
+                value={codigoIngresado}
+                onChange={(e) => setCodigoIngresado(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="000000"
+                maxLength={6}
                 style={{
-                  flex: 1, padding: '10px', borderRadius: '10px',
+                  width: '100%', padding: '16px', borderRadius: '12px',
+                  border: `2px solid ${borderColor}`, background: inputBg, color: textColor,
+                  fontSize: '22px', outline: 'none', boxSizing: 'border-box', marginBottom: '16px',
+                  textAlign: 'center', letterSpacing: '8px', fontFamily: 'monospace', fontWeight: 700
+                }}
+              />
+              <button
+                type="button"
+                onClick={verificarOTP}
+                disabled={enviando}
+                style={{
+                  width: '100%', padding: '14px', borderRadius: '12px', border: 'none',
+                  background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                  fontSize: '15px', fontWeight: 600, cursor: enviando ? 'wait' : 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                  opacity: enviando ? 0.7 : 1
+                }}
+              >
+                <KeyRound size={18} /> {enviando ? 'Verificando...' : 'Verificar y entrar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setPasoOTP(1); setCodigoIngresado(''); setMensajeError(''); setMensajeExito(''); }}
+                style={{
+                  width: '100%', marginTop: '10px', padding: '10px', borderRadius: '10px',
                   background: 'transparent', border: `1px solid ${borderColor}`,
-                  color: textMuted, fontSize: '12px', cursor: 'pointer',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px'
+                  color: textMuted, fontSize: '12px', cursor: 'pointer'
                 }}
               >
-                <RefreshCw size={12} /> Reiniciar
-              </button>
-              <button
-                onClick={confirmarPatron}
-                disabled={puntosSeleccionados.length < 3}
-                style={{
-                  flex: 1, padding: '10px', borderRadius: '10px', border: 'none',
-                  background: puntosSeleccionados.length >= 3 ? 'linear-gradient(145deg, #1a7a4a, #2e9a6e)' : 'rgba(255,255,255,0.05)',
-                  color: '#fff', fontSize: '13px', fontWeight: 700,
-                  cursor: puntosSeleccionados.length >= 3 ? 'pointer' : 'not-allowed',
-                  opacity: puntosSeleccionados.length >= 3 ? 1 : 0.5
-                }}
-              >
-                {modoRegistroVisual ? 'Registrar patrón' : 'Ingresar con patrón'}
+                Volver a señas
               </button>
             </div>
-          </div>
+          )
+        )}
+
+        {/* ===== MODO VISUAL (PATRÓN TIPO CELULAR) ===== */}
+        {metodo === 'visual' && (
+          pasoOTP === 1 ? (
+            <div style={{ animation: 'fadeIn 0.5s' }}>
+              <div style={{
+                padding: '12px 16px', background: inputBg, borderRadius: '12px',
+                border: `1px solid ${borderColor}`, marginBottom: '12px'
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                  <Target size={16} color="#2e9a6e" />
+                  <h2 style={{ fontSize: '15px', fontWeight: 600, margin: 0, color: textColor }}>
+                    Patrón visual tipo contraseña
+                  </h2>
+                </div>
+                <p style={{ color: textMuted, fontSize: '12px', margin: 0 }}>
+                  Ingresa tu correo y conecta 3 puntos en orden. Toca un punto varias veces (1 a 3) para indicar los toques.
+                </p>
+              </div>
+
+              <input
+                type="email"
+                aria-label="Correo de tu cuenta para acceso por patrón visual"
+                value={correoVisual}
+                onChange={(e) => setCorreoVisual(e.target.value)}
+                placeholder="Correo de tu cuenta"
+                style={{
+                  width: '100%', padding: '12px 16px', borderRadius: '12px',
+                  border: `1px solid ${borderColor}`, background: inputBg,
+                  color: textColor, fontSize: '14px', outline: 'none',
+                  boxSizing: 'border-box', marginBottom: '12px'
+                }}
+              />
+
+              {/* Tablero tipo contraseña de celular */}
+              <div style={{
+                position: 'relative', width: '100%', aspectRatio: '16/10',
+                borderRadius: '18px', overflow: 'hidden',
+                border: `2px solid ${isDark ? 'rgba(52, 211, 153, 0.32)' : 'rgba(26, 122, 74, 0.35)'}`,
+                background: 'radial-gradient(circle at 50% 45%, rgba(46, 154, 110, 0.22) 0%, rgba(10, 38, 24, 0.94) 100%)',
+                boxShadow: 'inset 0 0 32px rgba(0, 0, 0, 0.5)'
+              }}>
+                <img
+                  src="/contrasena-senas.png"
+                  alt="Avatar haciendo la seña de contraseña"
+                  style={{
+                    position: 'absolute', inset: 0,
+                    width: '100%', height: '100%',
+                    objectFit: 'contain',
+                    objectPosition: 'center',
+                    userSelect: 'none',
+                    pointerEvents: 'none',
+                    padding: '10px',
+                    opacity: 0.42
+                  }}
+                />
+
+                {/* Líneas conectoras del patrón tipo celular */}
+                <svg
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                  style={{
+                    position: 'absolute', inset: 0,
+                    width: '100%', height: '100%',
+                    pointerEvents: 'none', zIndex: 1
+                  }}
+                >
+                  {puntosSeleccionados.slice(1).map((p, idx) => {
+                    const prev = PUNTOS_DISPONIBLES.find((pt) => pt.id === puntosSeleccionados[idx].id);
+                    const curr = PUNTOS_DISPONIBLES.find((pt) => pt.id === p.id);
+                    if (!prev || !curr) return null;
+                    return (
+                      <line
+                        key={`${prev.id}-${curr.id}-${idx}`}
+                        x1={prev.x}
+                        y1={prev.y}
+                        x2={curr.x}
+                        y2={curr.y}
+                        stroke="#34d399"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        opacity="0.9"
+                      />
+                    );
+                  })}
+                </svg>
+
+                {PUNTOS_DISPONIBLES.map((punto) => {
+                  const ordenIdx = puntosSeleccionados.findIndex((p) => p.id === punto.id);
+                  const seleccionado = ordenIdx !== -1 ? puntosSeleccionados[ordenIdx] : null;
+                  const toques = seleccionado ? seleccionado.toques : 0;
+                  const bloqueado = puntosSeleccionados.length >= 3 && !seleccionado;
+
+                  return (
+                    <button
+                      key={punto.id}
+                      type="button"
+                      aria-label={`Punto ${punto.id}${toques > 0 ? `, orden ${ordenIdx + 1}, ${toques} toques` : ', sin toques'}`}
+                      onClick={() => registrarToque(punto.id)}
+                      disabled={bloqueado}
+                      style={{
+                        position: 'absolute',
+                        left: `${punto.x}%`, top: `${punto.y}%`,
+                        transform: 'translate(-50%, -50%)',
+                        zIndex: 2,
+                        width: '54px', height: '54px', borderRadius: '50%',
+                        background: seleccionado ? 'rgba(24, 121, 78, 0.92)' : 'rgba(10, 14, 12, 0.72)',
+                        border: `3px solid ${seleccionado ? '#6ee7b7' : 'rgba(255,255,255,0.65)'}`,
+                        cursor: bloqueado ? 'not-allowed' : 'pointer',
+                        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                        color: '#fff', fontSize: '13px', fontWeight: 800, lineHeight: 1.1,
+                        transition: 'all 0.2s',
+                        boxShadow: seleccionado ? '0 0 24px rgba(52,211,153,0.75)' : '0 4px 14px rgba(0,0,0,0.55)',
+                        opacity: bloqueado ? 0.35 : 1,
+                        backdropFilter: 'blur(6px)'
+                      }}
+                    >
+                      <span>{punto.id}</span>
+                      {toques > 0 && (
+                        <span style={{ fontSize: '10px', color: '#a7f3d0', fontWeight: 700 }}>
+                          #{ordenIdx + 1} · ×{toques}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', marginTop: '14px', flexWrap: 'wrap' }}>
+                {[0, 1, 2].map((i) => {
+                  const p = puntosSeleccionados[i];
+                  return (
+                    <div key={i} style={{
+                      display: 'flex', alignItems: 'center', gap: '6px',
+                      padding: '6px 12px', borderRadius: '10px',
+                      background: p ? 'rgba(46,154,110,0.15)' : inputBg,
+                      border: `1.5px solid ${p ? '#2e9a6e' : borderColor}`,
+                      fontSize: '12px', color: p ? '#2e9a6e' : textMuted, fontWeight: 600
+                    }}>
+                      <MousePointerClick size={14} />
+                      {p ? `Paso ${i + 1}: Punto ${p.id} × ${p.toques}` : `Paso ${i + 1}: vacío`}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
+                <button
+                  type="button"
+                  onClick={() => setPuntosSeleccionados([])}
+                  style={{
+                    flex: 1, padding: '11px', borderRadius: '10px',
+                    background: inputBg, border: `1px solid ${borderColor}`,
+                    color: textColor, fontSize: '12px', fontWeight: 600, cursor: 'pointer',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px'
+                  }}
+                >
+                  <RefreshCw size={12} /> Reiniciar
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmarPatron}
+                  disabled={puntosSeleccionados.length < 3 || enviando}
+                  style={{
+                    flex: 1.4, padding: '11px', borderRadius: '10px', border: 'none',
+                    background: puntosSeleccionados.length >= 3
+                      ? 'linear-gradient(145deg, #1a7a4a, #2e9a6e)'
+                      : (isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)'),
+                    color: puntosSeleccionados.length >= 3 ? '#fff' : textMuted,
+                    fontSize: '13px', fontWeight: 700,
+                    cursor: (puntosSeleccionados.length < 3 || enviando) ? 'not-allowed' : 'pointer',
+                    opacity: (puntosSeleccionados.length < 3 || enviando) ? 0.65 : 1
+                  }}
+                >
+                  {enviando ? 'Validando patrón...' : 'Validar patrón y continuar'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ animation: 'fadeIn 0.5s' }}>
+              <p style={{ color: textMuted, fontSize: '13px', marginBottom: '12px', textAlign: 'center' }}>
+                Patrón validado. Código enviado a: <strong style={{ color: textColor }}>{emailOTP}</strong>
+              </p>
+              <input
+                ref={otpInputRef}
+                type="text"
+                inputMode="numeric"
+                aria-label="Código de verificación de 6 dígitos"
+                value={codigoIngresado}
+                onChange={(e) => setCodigoIngresado(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="000000"
+                maxLength={6}
+                style={{
+                  width: '100%', padding: '16px', borderRadius: '12px',
+                  border: `2px solid ${borderColor}`, background: inputBg, color: textColor,
+                  fontSize: '22px', outline: 'none', boxSizing: 'border-box', marginBottom: '16px',
+                  textAlign: 'center', letterSpacing: '8px', fontFamily: 'monospace', fontWeight: 700
+                }}
+              />
+              <button
+                type="button"
+                onClick={verificarOTP}
+                disabled={enviando}
+                style={{
+                  width: '100%', padding: '14px', borderRadius: '12px', border: 'none',
+                  background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                  fontSize: '15px', fontWeight: 600, cursor: enviando ? 'wait' : 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                  opacity: enviando ? 0.7 : 1
+                }}
+              >
+                <KeyRound size={18} /> {enviando ? 'Verificando...' : 'Verificar y entrar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setPasoOTP(1); setCodigoIngresado(''); setMensajeError(''); setMensajeExito(''); }}
+                style={{
+                  width: '100%', marginTop: '10px', padding: '10px', borderRadius: '10px',
+                  background: 'transparent', border: `1px solid ${borderColor}`,
+                  color: textMuted, fontSize: '12px', cursor: 'pointer'
+                }}
+              >
+                Volver a patrón visual
+              </button>
+            </div>
+          )
+        )}
+
+        {/* ===== MODO VOZ ===== */}
+        {metodo === 'voz' && (
+          pasoOTP === 1 ? (
+            <form onSubmit={handleSubmitVoz} style={{ display: 'flex', flexDirection: 'column', gap: '14px', animation: 'fadeIn 0.5s' }}>
+              <div style={{
+                padding: '12px 16px', background: inputBg, borderRadius: '12px',
+                border: `1px solid ${borderColor}`
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                  <Volume2 size={16} color="#2e9a6e" />
+                  <h2 style={{ fontSize: '15px', fontWeight: 600, margin: 0, color: textColor }}>
+                    Acceso asistido por voz y lector de pantalla
+                  </h2>
+                </div>
+                <p style={{ color: textMuted, fontSize: '12px', margin: 0 }}>
+                  Escribe o dicta tu correo (ej. &ldquo;sebastian arroba gmail punto com&rdquo;). Te enviaremos un código legible dígito por dígito para escucharlo con tu lector de pantalla o leer en voz alta.
+                </p>
+              </div>
+
+              <input
+                type="email"
+                aria-label="Correo de tu cuenta para acceso por voz"
+                value={correoVoz}
+                onChange={(e) => setCorreoVoz(e.target.value)}
+                placeholder="Correo de tu cuenta"
+                style={{
+                  width: '100%', padding: '13px 16px', borderRadius: '12px',
+                  border: `1px solid ${borderColor}`, background: inputBg,
+                  color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box'
+                }}
+              />
+
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={escuchandoVoz ? detenerDictadoVoz : iniciarDictadoCorreo}
+                  style={{
+                    flex: 1, padding: '12px 14px', borderRadius: '12px',
+                    border: `1px solid ${escuchandoVoz ? '#2e9a6e' : borderColor}`,
+                    background: escuchandoVoz ? 'rgba(46,154,110,0.14)' : inputBg,
+                    color: textColor, fontSize: '13px', fontWeight: 600, cursor: 'pointer',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'
+                  }}
+                >
+                  <Mic size={16} color={escuchandoVoz ? '#e74c3c' : '#2e9a6e'} />
+                  {escuchandoVoz ? 'Detener dictado' : 'Dictar correo'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => hablarTexto(
+                    `Método de acceso por voz. ${correoVoz ? `Correo actual: ${correoVoz}.` : 'Aún no has escrito un correo.'} Pulsa enviar código para recibir tu clave de 6 dígitos.`,
+                    true
+                  )}
+                  style={{
+                    flex: 1, padding: '12px 14px', borderRadius: '12px',
+                    border: `1px solid ${borderColor}`, background: inputBg,
+                    color: textColor, fontSize: '13px', fontWeight: 600, cursor: 'pointer',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'
+                  }}
+                >
+                  <Volume2 size={16} color="#2e9a6e" /> Escuchar instrucciones
+                </button>
+              </div>
+
+              {escuchandoVoz && (
+                <p style={{ margin: 0, color: '#2e9a6e', fontSize: '12px', fontWeight: 600 }}>
+                  Escuchando... di tu correo diciendo &ldquo;arroba&rdquo; y &ldquo;punto&rdquo;.
+                </p>
+              )}
+
+              {transcripcionVoz && (
+                <p style={{ margin: 0, color: textMuted, fontSize: '12px' }}>
+                  Escuchado: <strong style={{ color: textColor }}>{transcripcionVoz}</strong>
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={enviando}
+                style={{
+                  padding: '15px', borderRadius: '14px', border: 'none',
+                  background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                  fontSize: '15px', fontWeight: 700, cursor: enviando ? 'wait' : 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                  boxShadow: '0 8px 32px rgba(46,154,110,0.3)',
+                  opacity: enviando ? 0.7 : 1
+                }}
+              >
+                <Mail size={18} /> {enviando ? 'Enviando código...' : 'Enviar código por correo'}
+              </button>
+            </form>
+          ) : (
+            <div style={{ animation: 'fadeIn 0.5s' }}>
+              <p style={{ color: textMuted, fontSize: '13px', marginBottom: '12px', textAlign: 'center' }}>
+                Código enviado a: <strong style={{ color: textColor }}>{emailOTP}</strong>
+              </p>
+              <input
+                ref={otpInputRef}
+                type="text"
+                inputMode="numeric"
+                aria-label="Código de verificación de 6 dígitos"
+                value={codigoIngresado}
+                onChange={(e) => setCodigoIngresado(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="000000"
+                maxLength={6}
+                style={{
+                  width: '100%', padding: '16px', borderRadius: '12px',
+                  border: `2px solid ${borderColor}`, background: inputBg, color: textColor,
+                  fontSize: '22px', outline: 'none', boxSizing: 'border-box', marginBottom: '16px',
+                  textAlign: 'center', letterSpacing: '8px', fontFamily: 'monospace', fontWeight: 700
+                }}
+              />
+              <button
+                type="button"
+                onClick={verificarOTP}
+                disabled={enviando}
+                style={{
+                  width: '100%', padding: '14px', borderRadius: '12px', border: 'none',
+                  background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                  fontSize: '15px', fontWeight: 600, cursor: enviando ? 'wait' : 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                  opacity: enviando ? 0.7 : 1
+                }}
+              >
+                <KeyRound size={18} /> {enviando ? 'Verificando...' : 'Verificar y entrar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setPasoOTP(1); setCodigoIngresado(''); setMensajeError(''); setMensajeExito(''); }}
+                style={{
+                  width: '100%', marginTop: '10px', padding: '10px', borderRadius: '10px',
+                  background: 'transparent', border: `1px solid ${borderColor}`,
+                  color: textMuted, fontSize: '12px', cursor: 'pointer'
+                }}
+              >
+                Cambiar correo
+              </button>
+            </div>
+          )
         )}
 
         {/* ===== MODO CÓDIGO ===== */}
@@ -584,7 +1485,7 @@ function Login() {
                     fontSize: '15px', outline: 'none', boxSizing: 'border-box', marginBottom: '16px'
                   }}
                 />
-                <button onClick={generarCodigoOTP} style={{
+                <button type="button" onClick={generarCodigoOTP} style={{
                   width: '100%', padding: '14px', borderRadius: '12px', border: 'none',
                   background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
                   fontSize: '15px', fontWeight: 600, cursor: 'pointer',
@@ -600,7 +1501,11 @@ function Login() {
                   <p style={{ fontSize: '22px', fontWeight: 800, color: '#2e9a6e', margin: 0, letterSpacing: '4px', fontFamily: 'monospace' }}>{codigoGenerado}</p>
                 </div>
                 <input
-                  type="text" value={codigoIngresado}
+                  ref={otpInputRef}
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Código de verificación de 6 dígitos"
+                  value={codigoIngresado}
                   onChange={(e) => setCodigoIngresado(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="000000" maxLength={6}
                   style={{
@@ -610,13 +1515,14 @@ function Login() {
                     textAlign: 'center', letterSpacing: '8px', fontFamily: 'monospace', fontWeight: 700
                   }}
                 />
-                <button onClick={verificarOTP} style={{
+                <button type="button" onClick={verificarOTP} disabled={enviando} style={{
                   width: '100%', padding: '14px', borderRadius: '12px', border: 'none',
                   background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
-                  fontSize: '15px', fontWeight: 600, cursor: 'pointer',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'
+                  fontSize: '15px', fontWeight: 600, cursor: enviando ? 'wait' : 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                  opacity: enviando ? 0.7 : 1
                 }}>
-                  <KeyRound size={18} /> Verificar y entrar
+                  <KeyRound size={18} /> {enviando ? 'Verificando...' : 'Verificar y entrar'}
                 </button>
               </>
             )}
@@ -625,57 +1531,123 @@ function Login() {
 
         {/* ===== MODO CLÁSICO ===== */}
         {metodo === 'clasico' && (
-          <form onSubmit={handleSubmitClasico} style={{ display: 'flex', flexDirection: 'column', gap: '14px', animation: 'fadeIn 0.5s' }}>
-            <input
-              type="email" value={email} onChange={(e) => setEmail(e.target.value)}
-              placeholder="Correo"
-              style={{ width: '100%', padding: '13px 16px', borderRadius: '12px', border: `1px solid ${borderColor}`, background: inputBg, color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box' }}
-            />
-            <div style={{ position: 'relative' }}>
+          pasoOTP === 1 ? (
+            <form onSubmit={handleSubmitClasico} style={{ display: 'flex', flexDirection: 'column', gap: '14px', animation: 'fadeIn 0.5s' }}>
               <input
-                type={mostrarContraseña ? 'text' : 'password'}
-                value={password} onChange={(e) => setPassword(e.target.value)}
-                placeholder="Contraseña"
+                type="email"
+                aria-label="Correo electrónico"
+                value={email} onChange={(e) => setEmail(e.target.value)}
+                placeholder="Correo"
                 style={{ width: '100%', padding: '13px 16px', borderRadius: '12px', border: `1px solid ${borderColor}`, background: inputBg, color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box' }}
               />
-              <button type="button" onClick={() => setMostrarContraseña(!mostrarContraseña)} style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: textMuted, cursor: 'pointer' }}>
-                {mostrarContraseña ? <EyeOff size={18} /> : <Eye size={18} />}
+              <div style={{ position: 'relative' }}>
+                <input
+                  type={mostrarContraseña ? 'text' : 'password'}
+                  aria-label="Contraseña"
+                  value={password} onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Contraseña"
+                  style={{ width: '100%', padding: '13px 16px', borderRadius: '12px', border: `1px solid ${borderColor}`, background: inputBg, color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box' }}
+                />
+                <button
+                  type="button"
+                  aria-label={mostrarContraseña ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  onClick={() => setMostrarContraseña(!mostrarContraseña)}
+                  style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', color: textMuted, cursor: 'pointer' }}
+                >
+                  {mostrarContraseña ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+              <p style={{ margin: '0', color: textMuted, fontSize: '12px' }}>
+                La plataforma abrirá el perfil asignado a tu cuenta y te pedirá un código de verificación.
+              </p>
+              <button type="submit" disabled={enviando} style={{
+                padding: '15px', borderRadius: '14px', border: 'none',
+                background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                fontSize: '15px', fontWeight: 700, cursor: enviando ? 'wait' : 'pointer',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                boxShadow: '0 8px 32px rgba(46,154,110,0.3)',
+                opacity: enviando ? 0.7 : 1
+              }}>
+                {enviando ? 'Enviando código...' : 'Ingresar'} <ArrowRight size={18} />
+              </button>
+            </form>
+          ) : (
+            <div style={{ animation: 'fadeIn 0.5s' }}>
+              <p style={{ color: textMuted, fontSize: '13px', marginBottom: '12px', textAlign: 'center' }}>
+                Código enviado a: <strong style={{ color: textColor }}>{emailOTP}</strong>
+              </p>
+              <input
+                ref={otpInputRef}
+                type="text"
+                inputMode="numeric"
+                aria-label="Código de verificación de 6 dígitos"
+                value={codigoIngresado}
+                onChange={(e) => setCodigoIngresado(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="000000"
+                maxLength={6}
+                style={{
+                  width: '100%', padding: '16px', borderRadius: '12px',
+                  border: `2px solid ${borderColor}`, background: inputBg, color: textColor,
+                  fontSize: '22px', outline: 'none', boxSizing: 'border-box', marginBottom: '16px',
+                  textAlign: 'center', letterSpacing: '8px', fontFamily: 'monospace', fontWeight: 700
+                }}
+              />
+              <button
+                type="button"
+                onClick={verificarOTP}
+                disabled={enviando}
+                style={{
+                  width: '100%', padding: '14px', borderRadius: '12px', border: 'none',
+                  background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                  fontSize: '15px', fontWeight: 600, cursor: enviando ? 'wait' : 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                  opacity: enviando ? 0.7 : 1
+                }}
+              >
+                <KeyRound size={18} /> {enviando ? 'Verificando...' : 'Verificar y entrar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setPasoOTP(1); setCodigoIngresado(''); setMensajeError(''); setMensajeExito(''); }}
+                style={{
+                  width: '100%', marginTop: '10px', padding: '10px', borderRadius: '10px',
+                  background: 'transparent', border: `1px solid ${borderColor}`,
+                  color: textMuted, fontSize: '12px', cursor: 'pointer'
+                }}
+              >
+                Cambiar correo
               </button>
             </div>
-            <p style={{ margin: '0', color: textMuted, fontSize: '12px' }}>
-              La plataforma abrirá el perfil asignado a tu cuenta.
-            </p>
-            <button type="submit" style={{
-              padding: '15px', borderRadius: '14px', border: 'none',
-              background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
-              fontSize: '15px', fontWeight: 700, cursor: 'pointer',
-              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
-              boxShadow: '0 8px 32px rgba(46,154,110,0.3)'
-            }}>
-              Ingresar <ArrowRight size={18} />
-            </button>
-          </form>
+          )
         )}
 
         {/* Mensajes */}
         {mensajeError && (
-          <div style={{
-            marginTop: '16px', display: 'flex', alignItems: 'center', gap: '10px',
-            padding: '12px 16px', background: 'rgba(231,76,60,0.1)',
-            border: '2px solid rgba(231,76,60,0.3)', borderRadius: '12px',
-            color: '#e74c3c', fontSize: '13px', fontWeight: 500, animation: 'shake 0.5s'
-          }}>
+          <div
+            role="alert"
+            aria-live="assertive"
+            style={{
+              marginTop: '16px', display: 'flex', alignItems: 'center', gap: '10px',
+              padding: '12px 16px', background: 'rgba(231,76,60,0.1)',
+              border: '2px solid rgba(231,76,60,0.3)', borderRadius: '12px',
+              color: '#e74c3c', fontSize: '13px', fontWeight: 500, animation: 'shake 0.5s'
+            }}
+          >
             <AlertCircle size={18} /> {mensajeError}
           </div>
         )}
 
         {mensajeExito && (
-          <div style={{
-            marginTop: '16px', display: 'flex', alignItems: 'center', gap: '10px',
-            padding: '12px 16px', background: 'rgba(46,154,110,0.1)',
-            border: '2px solid rgba(46,154,110,0.3)', borderRadius: '12px',
-            color: '#2e9a6e', fontSize: '13px', fontWeight: 600, animation: 'fadeIn 0.5s'
-          }}>
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              marginTop: '16px', display: 'flex', alignItems: 'center', gap: '10px',
+              padding: '12px 16px', background: 'rgba(46,154,110,0.1)',
+              border: '2px solid rgba(46,154,110,0.3)', borderRadius: '12px',
+              color: '#2e9a6e', fontSize: '13px', fontWeight: 600, animation: 'fadeIn 0.5s'
+            }}
+          >
             <Check size={18} /> {mensajeExito}
           </div>
         )}
@@ -689,7 +1661,7 @@ function Login() {
           </span>
         </div>
 
-      </div>
+      </main>
 
       <style>{`
         @keyframes fadeInUp {
@@ -697,10 +1669,6 @@ function Login() {
           to { opacity: 1; transform: translateY(0) scale(1); }
         }
         @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-        @keyframes pulseMic {
-          0%, 100% { transform: scale(1); }
-          50% { transform: scale(1.05); }
-        }
         @keyframes shake {
           0%, 100% { transform: translateX(0); }
           25% { transform: translateX(-8px); }

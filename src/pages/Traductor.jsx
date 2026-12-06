@@ -2,9 +2,9 @@ import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from '../context/ThemeContext';
 import { useAvatar } from '../context/AvatarContext';
-import { 
-  ArrowLeft, Languages, BookOpen, Camera, CameraOff, MessageSquare, 
-  RefreshCw, Search, RotateCcw, Sparkles, Mic, MicOff, PlusCircle, Save, FolderOpen, Trash2, Download, Upload
+import {
+  ArrowLeft, Languages, BookOpen, Camera, CameraOff, MessageSquare,
+  Search, RotateCcw, Sparkles, Mic, MicOff, PlusCircle, Trash2, Download, Upload
 } from 'lucide-react';
 
 const DICCIONARIO_SENAS = [
@@ -18,34 +18,48 @@ const DICCIONARIO_SENAS = [
   { id: 8, palabra: 'Buenas noches', descripcion: 'Mano en la cara', imagen: '/bn.jpg' },
 ];
 
+const VENTANA_MOVIMIENTO = 15;
+
+const PUNTAS_DEDOS = [
+  { idx: 4, color: 'rgba(241, 196, 15, 0.85)' },   // Pulgar
+  { idx: 8, color: 'rgba(52, 152, 219, 0.9)' },   // Índice
+  { idx: 12, color: 'rgba(46, 204, 113, 0.85)' }, // Medio
+  { idx: 16, color: 'rgba(155, 89, 182, 0.85)' }, // Anular
+  { idx: 20, color: 'rgba(231, 76, 60, 0.85)' },  // Meñique
+];
+
 function Traductor() {
   const navigate = useNavigate();
   const { modoOscuro } = useTheme();
   const { activo, reproducirTexto } = useAvatar();
   const [vista, setVista] = useState('camara');
-  
+
   // Cámara
   const [camaraActiva, setCamaraActiva] = useState(false);
   const [errorCamara, setErrorCamara] = useState(null);
   const [camaraLista, setCamaraLista] = useState(false);
-  
+
   // MediaPipe & TensorFlow / KNN
   const [iaLista, setIaLista] = useState(false);
   const handsRef = useRef(null);
   const knnClassifierRef = useRef(null);
   const [landmarks, setLandmarks] = useState([]);
-  
+  const historialLandmarksRef = useRef([]);
+
+  // Estado de captura de movimiento (incluido automáticamente con la cámara)
+  const [estadoMovimiento, setEstadoMovimiento] = useState('');
+
   // Reconocimiento y Entrenamiento
   const [textoDeletreado, setTextoDeletreado] = useState('');
   const [detectando, setDetectando] = useState(false);
   const [letraActual, setLetraActual] = useState('');
   const [letrasDetectadas, setLetrasDetectadas] = useState([]);
-  
+
   // Panel de entrenamiento
   const [letraEntrenando, setLetraEntrenando] = useState('A');
   const [conteoMuestras, setConteoMuestras] = useState({});
   const [modoEntrenamiento, setModoEntrenamiento] = useState(false);
-  
+
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
@@ -54,7 +68,7 @@ function Traductor() {
 
   // Texto a señas
   const [frase, setFrase] = useState('');
-  
+
   // Voz
   const [escuchando, setEscuchando] = useState(false);
   const [soporteVoz, setSoporteVoz] = useState(true);
@@ -63,6 +77,12 @@ function Traductor() {
   // Diccionario
   const [busqueda, setBusqueda] = useState('');
   const [palabraSeleccionada, setPalabraSeleccionada] = useState(null);
+
+  const reconstruirTensorDesdeArreglo = (arr) => {
+    const ancho = arr.length % 126 === 0 && arr.length >= 126 ? 126 : 63;
+    const filas = Math.max(1, Math.floor(arr.length / ancho));
+    return window.tf.tensor2d(arr.slice(0, filas * ancho), [filas, ancho]);
+  };
 
   // ===== RESTAURAR DESDE LOCALSTORAGE O INTENTAR ARCHIVO PÚBLICO =====
   useEffect(() => {
@@ -98,29 +118,27 @@ function Traductor() {
         }
 
         knnClassifierRef.current = window.knnClassifier.create();
-        
-        // 1. Intentar cargar de localStorage del navegador
+
         const guardado = localStorage.getItem('modeloSeñasDataset');
         const conteoGuardado = localStorage.getItem('conteoMuestrasSeñas');
-        
+
         if (guardado) {
           const datasetObj = JSON.parse(guardado);
           const tensorDataset = {};
-          Object.keys(datasetObj).forEach(key => {
-            tensorDataset[key] = window.tf.tensor2d(datasetObj[key], [datasetObj[key].length / 63, 63]);
+          Object.keys(datasetObj).forEach((key) => {
+            tensorDataset[key] = reconstruirTensorDesdeArreglo(datasetObj[key]);
           });
           knnClassifierRef.current.setClassifierDataset(tensorDataset);
           if (conteoGuardado) setConteoMuestras(JSON.parse(conteoGuardado));
         } else {
-          // 2. Si no hay en localStorage, intentar cargar el archivo JSON predeterminado del proyecto (/public/modelo-senas.json)
           try {
             const response = await fetch('/modelo-senas.json');
             if (response.ok) {
               const data = await response.json();
               if (data.dataset && data.conteo) {
                 const tensorDataset = {};
-                Object.keys(data.dataset).forEach(key => {
-                  tensorDataset[key] = window.tf.tensor2d(data.dataset[key], [data.dataset[key].length / 63, 63]);
+                Object.keys(data.dataset).forEach((key) => {
+                  tensorDataset[key] = reconstruirTensorDesdeArreglo(data.dataset[key]);
                 });
                 knnClassifierRef.current.setClassifierDataset(tensorDataset);
                 setConteoMuestras(data.conteo);
@@ -166,7 +184,7 @@ function Traductor() {
   // ===== INICIALIZAR HANDS =====
   useEffect(() => {
     if (!camaraActiva || !iaLista || !window.Hands) return;
-    
+
     const hands = new window.Hands({
       locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`
     });
@@ -180,14 +198,24 @@ function Traductor() {
 
     hands.onResults((results) => {
       if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-        setLandmarks(results.multiHandLandmarks[0]);
+        const mano = results.multiHandLandmarks[0];
+        setLandmarks(mano);
+        historialLandmarksRef.current = [
+          ...historialLandmarksRef.current.slice(-(VENTANA_MOVIMIENTO - 1)),
+          mano,
+        ];
       } else {
         setLandmarks([]);
+        historialLandmarksRef.current = [];
       }
     });
 
     handsRef.current = hands;
-    return () => { handsRef.current = null; setLandmarks([]); };
+    return () => {
+      handsRef.current = null;
+      historialLandmarksRef.current = [];
+      setLandmarks([]);
+    };
   }, [camaraActiva, iaLista]);
 
   // ===== PROCESAR FRAMES DE CÁMARA =====
@@ -207,7 +235,7 @@ function Traductor() {
     return () => { if (animationRef.current) cancelAnimationFrame(animationRef.current); };
   }, [camaraActiva, camaraLista]);
 
-  // ===== DIBUJAR LANDMARKS =====
+  // ===== DIBUJAR LANDMARKS Y TRAYECTORIA DE TODOS LOS DEDOS =====
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -224,6 +252,31 @@ function Traductor() {
       [13,17],[17,18],[18,19],[19,20],
       [0,17]
     ];
+
+    // Trayectoria reciente de los 5 dedos (pulgar, índice, medio, anular y meñique)
+    if (historialLandmarksRef.current.length > 1) {
+      PUNTAS_DEDOS.forEach(({ idx: dedoIdx, color }) => {
+        ctx.beginPath();
+        let trazado = false;
+        historialLandmarksRef.current.forEach((cuadro) => {
+          const punta = cuadro[dedoIdx];
+          if (!punta) return;
+          const px = punta.x * canvas.width;
+          const py = punta.y * canvas.height;
+          if (!trazado) {
+            ctx.moveTo(px, py);
+            trazado = true;
+          } else {
+            ctx.lineTo(px, py);
+          }
+        });
+        if (trazado) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 3;
+          ctx.stroke();
+        }
+      });
+    }
 
     conexiones.forEach(([a, b]) => {
       const p1 = landmarks[a];
@@ -250,8 +303,8 @@ function Traductor() {
   const activarCamara = async () => {
     setErrorCamara(null);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        video: { width: 640, height: 480, facingMode: 'user' } 
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 640, height: 480, facingMode: 'user' }
       });
       streamRef.current = stream;
       setCamaraActiva(true);
@@ -265,47 +318,80 @@ function Traductor() {
       videoRef.current.srcObject = streamRef.current;
       videoRef.current.play()
         .then(() => setCamaraLista(true))
-        .catch(err => console.error(err));
+        .catch((err) => console.error(err));
     }
   }, [camaraActiva]);
 
   const detenerCamara = () => {
     if (animationRef.current) cancelAnimationFrame(animationRef.current);
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
     if (videoRef.current) videoRef.current.srcObject = null;
+    historialLandmarksRef.current = [];
+    setEstadoMovimiento('');
     setCamaraActiva(false);
     setCamaraLista(false);
     setDetectando(false);
     setLandmarks([]);
   };
 
-  const obtenerTensorDeLandmarks = (lms) => {
+  const normalizarCuadro = (lms) => {
     const baseX = lms[0].x;
     const baseY = lms[0].y;
     const baseZ = lms[0].z || 0;
-
     const datosPlanos = [];
-    lms.forEach(pt => {
+    lms.forEach((pt) => {
       datosPlanos.push(pt.x - baseX);
       datosPlanos.push(pt.y - baseY);
       datosPlanos.push((pt.z || 0) - baseZ);
     });
-    return window.tf.tensor1d(datosPlanos);
+    return datosPlanos;
   };
 
-  const entrenarEjemplo = () => {
+  const esperarVentanaMovimiento = () => {
+    historialLandmarksRef.current = landmarks.length ? [landmarks] : [];
+    return new Promise((resolve) => {
+      const inicio = Date.now();
+      const intervalo = setInterval(() => {
+        if (
+          historialLandmarksRef.current.length >= VENTANA_MOVIMIENTO ||
+          Date.now() - inicio >= 850
+        ) {
+          clearInterval(intervalo);
+          resolve(historialLandmarksRef.current);
+        }
+      }, 60);
+    });
+  };
+
+  const obtenerTensorDeLandmarks = async (lms) => {
+    const estatico = normalizarCuadro(lms);
+
+    setEstadoMovimiento('Capturando movimiento...');
+    const cuadros = await esperarVentanaMovimiento();
+    setEstadoMovimiento('');
+
+    const listaCuadros = cuadros.length ? cuadros : [lms];
+    const primerCuadro = normalizarCuadro(listaCuadros[0]);
+    const ultimoCuadro = normalizarCuadro(listaCuadros[listaCuadros.length - 1]);
+
+    // Desplazamiento total de los 21 puntos (todos los dedos) incluido automáticamente con la cámara
+    const desplazamiento = ultimoCuadro.map((val, i) => (val - primerCuadro[i]) * 2.5);
+    return window.tf.tensor1d([...estatico, ...desplazamiento]);
+  };
+
+  const entrenarEjemplo = async () => {
     if (landmarks.length === 0) {
       alert('Coloca tu mano frente a la cámara para entrenar.');
       return;
     }
-    const tensor = obtenerTensorDeLandmarks(landmarks);
+    const tensor = await obtenerTensorDeLandmarks(landmarks);
     knnClassifierRef.current.addExample(tensor, letraEntrenando);
     tensor.dispose();
 
-    setConteoMuestras(prev => ({
+    setConteoMuestras((prev) => ({
       ...prev,
       [letraEntrenando]: (prev[letraEntrenando] || 0) + 1
     }));
@@ -319,7 +405,7 @@ function Traductor() {
     }
     const dataset = knnClassifierRef.current.getClassifierDataset();
     const datasetObj = {};
-    Object.keys(dataset).forEach(key => {
+    Object.keys(dataset).forEach((key) => {
       datasetObj[key] = Array.from(dataset[key].dataSync());
     });
 
@@ -328,10 +414,10 @@ function Traductor() {
       conteo: conteoMuestras
     };
 
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(objetoCompleto));
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(objetoCompleto));
     const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute("href", dataStr);
-    downloadAnchor.setAttribute("download", "modelo-senas.json");
+    downloadAnchor.setAttribute('href', dataStr);
+    downloadAnchor.setAttribute('download', 'modelo-senas.json');
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -342,14 +428,14 @@ function Traductor() {
   const manejarImportacionArchivo = (e) => {
     const fileReader = new FileReader();
     if (e.target.files && e.target.files[0]) {
-      fileReader.readAsText(e.target.files[0], "UTF-8");
+      fileReader.readAsText(e.target.files[0], 'UTF-8');
       fileReader.onload = (event) => {
         try {
           const parsedData = JSON.parse(event.target.result);
           if (parsedData.dataset && parsedData.conteo) {
             const tensorDataset = {};
-            Object.keys(parsedData.dataset).forEach(key => {
-              tensorDataset[key] = window.tf.tensor2d(parsedData.dataset[key], [parsedData.dataset[key].length / 63, 63]);
+            Object.keys(parsedData.dataset).forEach((key) => {
+              tensorDataset[key] = reconstruirTensorDesdeArreglo(parsedData.dataset[key]);
             });
             knnClassifierRef.current.setClassifierDataset(tensorDataset);
             setConteoMuestras(parsedData.conteo);
@@ -383,7 +469,7 @@ function Traductor() {
     }
 
     setDetectando(true);
-    const tensor = obtenerTensorDeLandmarks(landmarks);
+    const tensor = await obtenerTensorDeLandmarks(landmarks);
 
     try {
       const res = await knnClassifierRef.current.predictClass(tensor);
@@ -392,8 +478,8 @@ function Traductor() {
       if (res && res.label && res.confidences[res.label] > 0.3) {
         const letraEncontrada = res.label;
         setLetraActual(letraEncontrada);
-        setLetrasDetectadas(prev => [...prev, letraEncontrada]);
-        setTextoDeletreado(prev => prev + letraEncontrada);
+        setLetrasDetectadas((prev) => [...prev, letraEncontrada]);
+        setTextoDeletreado((prev) => prev + letraEncontrada);
       } else {
         setLetraActual('?');
       }
@@ -420,15 +506,15 @@ function Traductor() {
 
   const toggleEscucha = () => {
     if (escuchando) {
-      try { recognitionRef.current.stop(); } catch(e) {}
+      try { recognitionRef.current.stop(); } catch (e) {}
       setEscuchando(false);
     } else {
       setFrase('');
-      try { recognitionRef.current.start(); setEscuchando(true); } catch(e) {}
+      try { recognitionRef.current.start(); setEscuchando(true); } catch (e) {}
     }
   };
 
-  const señasFiltradas = DICCIONARIO_SENAS.filter(s => 
+  const señasFiltradas = DICCIONARIO_SENAS.filter((s) =>
     s.palabra.toLowerCase().includes(busqueda.toLowerCase()) ||
     s.descripcion.toLowerCase().includes(busqueda.toLowerCase())
   );
@@ -446,7 +532,7 @@ function Traductor() {
       color: textColor, position: 'relative', overflow: 'hidden',
       fontFamily: 'var(--fuente, Inter, sans-serif)', padding: '24px', justifyContent: 'center'
     }}>
-      
+
       <div style={{ position: 'relative', zIndex: 1, width: '100%', maxWidth: '1200px', paddingTop: '16px' }}>
 
         {/* Encabezado */}
@@ -498,7 +584,7 @@ function Traductor() {
         {vista === 'camara' && (
           <div>
             <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '20px', alignItems: 'start' }}>
-              
+
               <div style={{
                 background: cardBg, borderRadius: '20px', overflow: 'hidden',
                 border: `1px solid ${borderColor}`, boxShadow: '0 12px 40px rgba(0,0,0,0.2)'
@@ -522,6 +608,16 @@ function Traductor() {
                     }}
                   />
 
+                  {estadoMovimiento && (
+                    <div style={{
+                      position: 'absolute', top: '12px', left: '12px',
+                      background: 'rgba(52, 152, 219, 0.92)', color: '#fff',
+                      padding: '6px 12px', borderRadius: '99px', fontSize: '12px', fontWeight: 700
+                    }}>
+                      {estadoMovimiento}
+                    </div>
+                  )}
+
                   {!camaraActiva && (
                     <div style={{ textAlign: 'center', color: textMuted, padding: '40px' }}>
                       <CameraOff size={48} strokeWidth={1.5} style={{ opacity: 0.4, marginBottom: '12px' }} />
@@ -530,7 +626,7 @@ function Traductor() {
                   )}
                 </div>
 
-                <div style={{ padding: '16px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                <div style={{ padding: '16px', display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
                   {!camaraActiva ? (
                     <button
                       onClick={activarCamara}
@@ -601,7 +697,7 @@ function Traductor() {
                       Entrenar Señas / Letras
                     </h3>
                     <p style={{ fontSize: '12px', color: textMuted, marginBottom: '14px' }}>
-                      Entrena tus letras. Usa <strong>"Exportar JSON"</strong> para guardar el archivo en la carpeta <code>public</code> de tu proyecto y que le funcione a tu compañera.
+                      El movimiento de todos los dedos queda incluido automáticamente al usar la cámara (ideal para letras estáticas o con movimiento como <strong>J</strong> o <strong>Z</strong>). Usa <strong>"Exportar JSON"</strong> para guardar el archivo en la carpeta <code>public</code>.
                     </p>
 
                     <div style={{ marginBottom: '12px' }}>
@@ -632,10 +728,9 @@ function Traductor() {
                       <PlusCircle size={18} /> Agregar Muestra para "{letraEntrenando}"
                     </button>
 
-                    {/* Botones de Exportar / Importar Archivo */}
-                    <input 
-                      type="file" ref={fileInputRef} onChange={manejarImportacionArchivo} 
-                      accept=".json" style={{ display: 'none' }} 
+                    <input
+                      type="file" ref={fileInputRef} onChange={manejarImportacionArchivo}
+                      accept=".json" style={{ display: 'none' }}
                     />
 
                     <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
@@ -729,7 +824,7 @@ function Traductor() {
                       marginTop: '16px', padding: '8px 12px', background: inputBg,
                       borderRadius: '8px', fontSize: '11px', color: textMuted, textAlign: 'center'
                     }}>
-                      Letras listas en memoria: <strong>{Object.keys(conteoMuestras).length}</strong>
+                      Letras listas en memoria: <strong>{Object.keys(conteoMuestras).length}</strong> · Movimiento incluido con cámara
                     </div>
                   </div>
                 )}

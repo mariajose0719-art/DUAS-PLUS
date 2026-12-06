@@ -1,24 +1,60 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { useAvatar } from '../context/AvatarContext';
 import { useTheme } from '../context/ThemeContext';
-import { 
-  Move, X, Sparkles, Play, Pause, 
+import {
+  Move, X, Sparkles, Play, Pause,
   Maximize2, Minimize2, Gauge, Power
 } from 'lucide-react';
 
+const CONEXIONES_MANO = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [17, 18], [18, 19], [19, 20],
+  [0, 17],
+];
+
+function extraerLandmarksDeLetra(datasetObj, letra) {
+  if (!datasetObj || !letra) return null;
+  const clave = letra.toUpperCase();
+  const arr = datasetObj[clave];
+  if (!Array.isArray(arr) || arr.length < 63) return null;
+
+  const puntos = [];
+  for (let i = 0; i < 21; i += 1) {
+    const x = arr[i * 3] || 0;
+    const y = arr[i * 3 + 1] || 0;
+    const z = arr[i * 3 + 2] || 0;
+    puntos.push({
+      x: 0.5 + x * 0.95,
+      y: 0.56 + y * 0.95,
+      z,
+    });
+  }
+  return puntos;
+}
+
 function AvatarVideo() {
-  const { 
-    activo, toggleActivo, 
-    textoActual, version, 
-    reproducirTexto, detener 
+  const {
+    activo, toggleActivo,
+    textoActual, version,
+    detener
   } = useAvatar();
   const { modoOscuro } = useTheme();
+
   const videoRef = useRef(null);
+  const canvasRef = useRef(null);
   const contenedorRef = useRef(null);
   const isDragging = useRef(false);
   const offset = useRef({ x: 0, y: 0 });
   const hasDragged = useRef(false);
+  const timerLetraRef = useRef(null);
+  const animCanvasRef = useRef(null);
 
+  const [datasetLetras, setDatasetLetras] = useState({});
+  const [letrasCola, setLetrasCola] = useState([]);
+  const [indiceLetra, setIndiceLetra] = useState(-1);
   const [reproduciendo, setReproduciendo] = useState(false);
   const [velocidad, setVelocidad] = useState(1);
   const [grande, setGrande] = useState(false);
@@ -28,50 +64,180 @@ function AvatarVideo() {
   const [posicion, setPosicion] = useState(() => {
     const saved = localStorage.getItem('avatar-position');
     if (saved) {
-      try { return JSON.parse(saved); } catch { }
+      try { return JSON.parse(saved); } catch {}
     }
-    return { x: window.innerWidth - 340, y: window.innerHeight - 480 };
+    return { x: Math.max(0, window.innerWidth - 340), y: Math.max(0, window.innerHeight - 480) };
   });
 
   useEffect(() => {
     localStorage.setItem('avatar-position', JSON.stringify(posicion));
   }, [posicion]);
 
-  // ===== LISTENER DE SELECCIÓN DE TEXTO =====
-  // Solo funciona si LAIA está activa
   useEffect(() => {
-    if (!activo) return;
+    let cancelado = false;
 
-    const handleSelection = () => {
-      setTimeout(() => {
-        const seleccion = window.getSelection().toString().trim();
-        if (seleccion) {
-          reproducirTexto(seleccion);
+    const cargarModelo = async () => {
+      try {
+        const guardado = localStorage.getItem('modeloSeñasDataset');
+        if (guardado) {
+          const parsed = JSON.parse(guardado);
+          if (!cancelado && parsed && typeof parsed === 'object') {
+            setDatasetLetras(parsed);
+            return;
+          }
         }
-      }, 100);
+
+        const resp = await fetch('/modelo-senas.json');
+        if (resp.ok) {
+          const data = await resp.json();
+          if (!cancelado && data?.dataset) {
+            setDatasetLetras(data.dataset);
+          }
+        }
+      } catch (err) {
+        console.log('No se pudo cargar modelo-senas.json:', err);
+      }
     };
 
-    document.addEventListener('mouseup', handleSelection);
-    return () => document.removeEventListener('mouseup', handleSelection);
-  }, [activo, reproducirTexto]);
+    cargarModelo();
+    return () => {
+      cancelado = true;
+    };
+  }, []);
 
-  // ===== REPRODUCIR CUANDO LLEGA UN TEXTO =====
-  useEffect(() => {
-    if (textoActual && videoRef.current && activo) {
-      const video = videoRef.current;
-      video.currentTime = 0;
-      video.play()
-        .then(() => setReproduciendo(true))
-        .catch(err => console.log('Autoplay bloqueado:', err));
+  const limpiarTimerLetra = useCallback(() => {
+    if (timerLetraRef.current) {
+      clearTimeout(timerLetraRef.current);
+      timerLetraRef.current = null;
     }
-  }, [textoActual, version, activo]);
+  }, []);
 
-  // Cambiar velocidad
   useEffect(() => {
-    if (videoRef.current) videoRef.current.playbackRate = velocidad;
+    limpiarTimerLetra();
+
+    if (!activo || !textoActual) {
+      setLetrasCola([]);
+      setIndiceLetra(-1);
+      setReproduciendo(false);
+      return;
+    }
+
+    const limpias = textoActual
+      .toUpperCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^A-Z]/g, '')
+      .split('');
+
+    const colaFinal = limpias.length > 0 ? limpias : [textoActual.trim().toUpperCase()];
+    setLetrasCola(colaFinal);
+    setIndiceLetra(0);
+    setReproduciendo(true);
+
+    if (videoRef.current) {
+      videoRef.current.playbackRate = velocidad;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [activo, textoActual, version, limpiarTimerLetra]);
+
+  useEffect(() => {
+    limpiarTimerLetra();
+    if (!activo || !reproduciendo || indiceLetra < 0 || indiceLetra >= letrasCola.length) {
+      return;
+    }
+
+    const duracionBaseMs = 1050;
+    const duracionMs = Math.max(350, Math.round(duracionBaseMs / (velocidad || 1)));
+
+    timerLetraRef.current = setTimeout(() => {
+      if (indiceLetra + 1 < letrasCola.length) {
+        setIndiceLetra((prev) => prev + 1);
+      } else {
+        setReproduciendo(false);
+        setIndiceLetra(-1);
+        if (videoRef.current) {
+          videoRef.current.pause();
+        }
+      }
+    }, duracionMs);
+
+    return () => limpiarTimerLetra();
+  }, [activo, reproduciendo, indiceLetra, letrasCola, velocidad, limpiarTimerLetra]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = velocidad;
+    }
   }, [velocidad]);
 
-  // ===== ARRASTRE =====
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+
+    const letraActiva =
+      reproduciendo && indiceLetra >= 0 && letrasCola[indiceLetra]
+        ? letrasCola[indiceLetra]
+        : '';
+
+    const basePuntos = letraActiva ? extraerLandmarksDeLetra(datasetLetras, letraActiva) : null;
+
+    if (!basePuntos) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
+    let activoAnim = true;
+    const inicio = performance.now();
+
+    const dibujar = (ahora) => {
+      if (!activoAnim) return;
+      const t = (ahora - inicio) * 0.005;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const dx = Math.sin(t) * 0.028;
+      const dy = Math.cos(t * 1.4) * 0.022;
+
+      const puntosAnimados = basePuntos.map((p, idx) => {
+        const pesoDedo = idx === 0 ? 0.65 : 1.2;
+        return {
+          x: (p.x + dx * pesoDedo) * canvas.width,
+          y: (p.y + dy * pesoDedo) * canvas.height,
+        };
+      });
+
+      CONEXIONES_MANO.forEach(([a, b]) => {
+        const p1 = puntosAnimados[a];
+        const p2 = puntosAnimados[b];
+        if (!p1 || !p2) return;
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.strokeStyle = 'rgba(16, 185, 129, 0.95)';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      });
+
+      puntosAnimados.forEach((pt, idx) => {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, idx === 0 ? 7.5 : 5, 0, Math.PI * 2);
+        ctx.fillStyle = idx === 0 ? '#f59e0b' : '#059669';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+      });
+
+      animCanvasRef.current = requestAnimationFrame(dibujar);
+    };
+
+    animCanvasRef.current = requestAnimationFrame(dibujar);
+    return () => {
+      activoAnim = false;
+      if (animCanvasRef.current) cancelAnimationFrame(animCanvasRef.current);
+    };
+  }, [datasetLetras, indiceLetra, letrasCola, reproduciendo]);
+
   const handleMouseDown = (e) => {
     if (e.button !== 0) return;
     const rect = contenedorRef.current?.getBoundingClientRect();
@@ -104,31 +270,37 @@ function AvatarVideo() {
     return () => {
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
+      limpiarTimerLetra();
     };
-  }, [ancho]);
+  }, [ancho, limpiarTimerLetra]);
 
-  // Click en el botón pequeño
   const handleClickBoton = () => {
     if (hasDragged.current) {
       hasDragged.current = false;
       return;
     }
     toggleActivo();
-    if (activo && videoRef.current) {
-      videoRef.current.pause();
+    if (activo) {
+      limpiarTimerLetra();
       setReproduciendo(false);
+      if (videoRef.current) videoRef.current.pause();
     }
   };
 
   const togglePlay = () => {
-    if (!videoRef.current) return;
+    if (!letrasCola.length) return;
     if (reproduciendo) {
-      videoRef.current.pause();
+      limpiarTimerLetra();
       setReproduciendo(false);
+      if (videoRef.current) videoRef.current.pause();
     } else {
-      videoRef.current.play()
-        .then(() => setReproduciendo(true))
-        .catch(err => console.log('Error:', err));
+      const siguienteIndice = indiceLetra >= 0 && indiceLetra < letrasCola.length ? indiceLetra : 0;
+      setIndiceLetra(siguienteIndice);
+      setReproduciendo(true);
+      if (videoRef.current) {
+        videoRef.current.playbackRate = velocidad;
+        videoRef.current.play().catch(() => {});
+      }
     }
   };
 
@@ -142,6 +314,11 @@ function AvatarVideo() {
   const cardBg = isDark ? 'rgba(20,24,22,0.95)' : 'rgba(255,255,255,0.95)';
   const inputBg = isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)';
 
+  const letraMostrada =
+    reproduciendo && indiceLetra >= 0 && letrasCola[indiceLetra]
+      ? letrasCola[indiceLetra]
+      : '';
+
   return (
     <div
       ref={contenedorRef}
@@ -153,7 +330,6 @@ function AvatarVideo() {
         userSelect: 'none',
       }}
     >
-      {/* ===== BOTÓN PEQUEÑO (cuando LAIA está apagada) ===== */}
       {!activo && (
         <div
           onMouseDown={handleMouseDown}
@@ -192,7 +368,6 @@ function AvatarVideo() {
         </div>
       )}
 
-      {/* ===== PANEL DESPLEGADO (cuando LAIA está activa) ===== */}
       {activo && (
         <div style={{ width: `${ancho}px`, animation: 'slideInPanel 0.3s cubic-bezier(0.34, 1.56, 0.64, 1)' }}>
           <div
@@ -228,10 +403,12 @@ function AvatarVideo() {
                 {grande ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
               </button>
               <button
-                onClick={(e) => { 
-                  e.stopPropagation(); 
-                  detener(); 
-                  toggleActivo(); 
+                onClick={(e) => {
+                  e.stopPropagation();
+                  limpiarTimerLetra();
+                  setReproduciendo(false);
+                  detener();
+                  toggleActivo();
                 }}
                 style={{
                   background: 'transparent', border: 'none', color: '#fff',
@@ -254,7 +431,7 @@ function AvatarVideo() {
           }}>
             <div style={{
               width: '100%', aspectRatio: '1',
-              background: '#2a2a2a', position: 'relative', overflow: 'hidden'
+              background: '#f4f7f5', position: 'relative', overflow: 'hidden'
             }}>
               <video
                 ref={videoRef}
@@ -263,10 +440,43 @@ function AvatarVideo() {
                 muted
                 style={{
                   width: '100%', height: '100%',
-                  objectFit: 'cover', objectPosition: 'center', display: 'block'
+                  objectFit: 'cover', objectPosition: 'center',
+                  display: 'block',
+                  opacity: letraMostrada ? 0.65 : 1,
+                  transition: 'opacity 0.2s ease'
                 }}
                 onEnded={() => setReproduciendo(false)}
               />
+
+              <canvas
+                ref={canvasRef}
+                width={440}
+                height={440}
+                style={{
+                  position: 'absolute', inset: 0,
+                  width: '100%', height: '100%',
+                  pointerEvents: 'none',
+                  background: 'transparent'
+                }}
+              />
+
+              {letraMostrada && (
+                <div style={{
+                  position: 'absolute', top: '10px', left: '10px', right: '10px',
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  background: 'rgba(10, 14, 12, 0.84)',
+                  border: '1px solid rgba(52, 211, 153, 0.45)',
+                  borderRadius: '10px', padding: '6px 10px', color: '#edf2f0',
+                  fontSize: '12px', fontWeight: 700
+                }}>
+                  <span>
+                    Letra: <strong style={{ color: '#34d399', fontSize: '16px' }}>{letraMostrada}</strong>
+                  </span>
+                  <span style={{ color: '#a8b3b0', fontSize: '11px' }}>
+                    {indiceLetra + 1}/{letrasCola.length} · {textoActual}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div style={{
@@ -289,7 +499,7 @@ function AvatarVideo() {
                 background: inputBg, padding: '4px',
                 borderRadius: '10px', border: `1px solid ${borderColor}`
               }}>
-                {[1, 1.2, 2].map(v => (
+                {[1, 1.2, 2].map((v) => (
                   <button
                     key={v}
                     onClick={() => cambiarVelocidad(v)}

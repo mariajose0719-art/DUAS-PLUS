@@ -6,11 +6,62 @@ const session = require('express-session');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
+const nodemailer = require('nodemailer');
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const FRONTEND_ORIGIN = process.env.FRONTEND_ORIGIN || 'http://127.0.0.1:5173';
 const sessionSecret = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+const otpStore = new Map();
+const OTP_TTL_MS = 5 * 60 * 1000;
+
+const transporter = nodemailer.createTransport({
+  service: 'gmail',
+  auth: {
+    user: process.env.SMTP_USER,
+    pass: process.env.SMTP_PASS,
+  },
+});
+
+function generarCodigoOTP() {
+  return crypto.randomInt(100000, 999999).toString();
+}
+
+function formatearCodigoParaLector(codigo) {
+  return String(codigo || '').split('').join(' ');
+}
+
+function construirMensajeOTP({ nombres, codigo, metodoTexto = 'acceso' }) {
+  const codigoHablado = formatearCodigoParaLector(codigo);
+  return {
+    subject: `Código DUAS+: ${codigoHablado}`,
+    text: [
+      `Código de verificación DUAS+: ${codigoHablado}.`,
+      `Hola ${nombres}, tu código para ${metodoTexto} es: ${codigoHablado}.`,
+      `Vence en 5 minutos. Si tú no solicitaste este ingreso, ignora este correo.`,
+    ].join('\n'),
+  };
+}
+
+function normalizarPatronVisual(patron) {
+  if (typeof patron === 'string') {
+    const limpio = patron.trim();
+    return limpio || '';
+  }
+  if (!Array.isArray(patron)) return '';
+  return patron
+    .map((item) => {
+      const id = Number(item?.id);
+      const toques = Number(item?.toques);
+      if (!Number.isInteger(id) || id < 1 || !Number.isInteger(toques) || toques < 1 || toques > 3) {
+        return null;
+      }
+      return `${id}x${toques}`;
+    })
+    .filter(Boolean)
+    .join('-');
+}
 
 const pool = mysql.createPool({
   host: process.env.DB_HOST || '127.0.0.1',
@@ -80,31 +131,321 @@ app.post('/api/auth/login', async (req, res) => {
     const ruta = rutasPorRol[usuario.rol];
     if (!ruta) return res.status(403).json({ mensaje: 'El rol de esta cuenta no tiene acceso a la plataforma.' });
 
-    req.session.regenerate((error) => {
-      if (error) {
-        console.error('No fue posible iniciar sesión:', error.message);
-        return res.status(500).json({ mensaje: 'No fue posible iniciar sesión. Inténtalo de nuevo.' });
-      }
-
-      req.session.usuario = {
+    const codigo = generarCodigoOTP();
+    otpStore.set(usuario.correo, {
+      codigo,
+      expiraEn: Date.now() + OTP_TTL_MS,
+      usuario: {
         id_usuario: usuario.id_usuario,
         nombres: usuario.nombres,
         apellidos: usuario.apellidos,
         correo: usuario.correo,
         rol: usuario.rol,
-      };
-      req.session.save((saveError) => {
-        if (saveError) {
-          console.error('No fue posible guardar la sesión:', saveError.message);
-          return res.status(500).json({ mensaje: 'No fue posible iniciar sesión. Inténtalo de nuevo.' });
-        }
-        return res.json({ mensaje: 'Inicio de sesión correcto.', usuario: req.session.usuario, ruta });
-      });
+      },
+      ruta,
+    });
+
+    const mensajeCorreo = construirMensajeOTP({
+      nombres: usuario.nombres,
+      codigo,
+      metodoTexto: 'acceso clásico',
+    });
+
+    await transporter.sendMail({
+      from: process.env.SMTP_FROM || process.env.SMTP_USER,
+      to: usuario.correo,
+      subject: mensajeCorreo.subject,
+      text: mensajeCorreo.text,
+    });
+
+    return res.json({
+      requiereOTP: true,
+      correo: usuario.correo,
+      mensaje: 'Te enviamos un código de verificación a tu correo.',
     });
   } catch (error) {
-    console.error('Error al consultar el inicio de sesión:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudo consultar la base de datos. Revisa que XAMPP esté activo.' });
+    console.error('Error al consultar el inicio de sesión o enviar OTP:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudo procesar el inicio de sesión o enviar el código.' });
   }
+});
+
+app.post('/api/auth/login-sena', async (req, res) => {
+  const correo = typeof req.body?.correo === 'string' ? req.body.correo.trim().toLowerCase() : '';
+  const senaDetectada = typeof req.body?.senaDetectada === 'string'
+    ? req.body.senaDetectada.trim().toUpperCase()
+    : '';
+
+  if (!correo || !senaDetectada) {
+    return res.status(400).json({ mensaje: 'Escribe tu correo y realiza tu seña clave frente a la cámara.' });
+  }
+
+  try {
+    const [rows] = await pool.execute(
+      `SELECT u.id_usuario, u.nombres, u.apellidos, u.correo, u.estado, u.sena_clave, r.codigo AS rol
+       FROM usuarios AS u
+       INNER JOIN roles AS r ON r.id_rol = u.id_rol
+       WHERE u.correo = ?
+       LIMIT 1`,
+      [correo]
+    );
+
+    const usuario = rows[0];
+    if (!usuario || usuario.estado !== 'activo') {
+      return res.status(401).json({ mensaje: 'Correo no encontrado o cuenta inactiva.' });
+    }
+
+    if (!usuario.sena_clave) {
+      return res.status(400).json({
+        mensaje: 'Esta cuenta aún no tiene una seña clave configurada. Entra por Clásico para registrarla.',
+      });
+    }
+
+    if (usuario.sena_clave !== senaDetectada) {
+      return res.status(401).json({
+        mensaje: 'La seña detectada no coincide con la seña registrada para este usuario.',
+      });
+    }
+
+    const rutasPorRol = {
+      administrador: '/administrador',
+      instructor: '/instructor',
+      aprendiz: '/aprendiz',
+    };
+    const ruta = rutasPorRol[usuario.rol];
+    if (!ruta) {
+      return res.status(403).json({ mensaje: 'El rol de esta cuenta no tiene acceso a la plataforma.' });
+    }
+
+    const codigo = generarCodigoOTP();
+    otpStore.set(usuario.correo, {
+      codigo,
+      expiraEn: Date.now() + OTP_TTL_MS,
+      usuario: {
+        id_usuario: usuario.id_usuario,
+        nombres: usuario.nombres,
+        apellidos: usuario.apellidos,
+        correo: usuario.correo,
+        rol: usuario.rol,
+      },
+      ruta,
+    });
+
+    const mensajeCorreo = construirMensajeOTP({
+      nombres: usuario.nombres,
+      codigo,
+      metodoTexto: `acceso por señas (${senaDetectada})`,
+    });
+
+    await transporter.sendMail({
+      from: process.env.SMTP_FROM || process.env.SMTP_USER,
+      to: usuario.correo,
+      subject: mensajeCorreo.subject,
+      text: mensajeCorreo.text,
+    });
+
+    return res.json({
+      requiereOTP: true,
+      correo: usuario.correo,
+      mensaje: 'Seña validada. Te enviamos un código de verificación a tu correo.',
+    });
+  } catch (error) {
+    console.error('Error en login por señas:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudo validar el acceso por lenguaje de señas.' });
+  }
+});
+
+app.post('/api/auth/login-visual', async (req, res) => {
+  const correo = typeof req.body?.correo === 'string' ? req.body.correo.trim().toLowerCase() : '';
+  const patronNormalizado = normalizarPatronVisual(req.body?.patron);
+
+  if (!correo || !patronNormalizado) {
+    return res.status(400).json({ mensaje: 'Escribe tu correo y selecciona un patrón visual válido.' });
+  }
+
+  try {
+    const [rows] = await pool.execute(
+      `SELECT u.id_usuario, u.nombres, u.apellidos, u.correo, u.estado, u.patron_visual, r.codigo AS rol
+       FROM usuarios AS u
+       INNER JOIN roles AS r ON r.id_rol = u.id_rol
+       WHERE u.correo = ?
+       LIMIT 1`,
+      [correo]
+    );
+
+    const usuario = rows[0];
+    if (!usuario || usuario.estado !== 'activo') {
+      return res.status(401).json({ mensaje: 'Correo no encontrado o cuenta inactiva.' });
+    }
+
+    if (!usuario.patron_visual) {
+      return res.status(400).json({
+        mensaje: 'Esta cuenta aún no tiene un patrón visual registrado. Entra por Clásico o Señas para configurarlo.',
+      });
+    }
+
+    if (usuario.patron_visual !== patronNormalizado) {
+      return res.status(401).json({
+        mensaje: 'El patrón visual no coincide con el registrado para este usuario.',
+      });
+    }
+
+    const rutasPorRol = {
+      administrador: '/administrador',
+      instructor: '/instructor',
+      aprendiz: '/aprendiz',
+    };
+    const ruta = rutasPorRol[usuario.rol];
+    if (!ruta) {
+      return res.status(403).json({ mensaje: 'El rol de esta cuenta no tiene acceso a la plataforma.' });
+    }
+
+    const codigo = generarCodigoOTP();
+    otpStore.set(usuario.correo, {
+      codigo,
+      expiraEn: Date.now() + OTP_TTL_MS,
+      usuario: {
+        id_usuario: usuario.id_usuario,
+        nombres: usuario.nombres,
+        apellidos: usuario.apellidos,
+        correo: usuario.correo,
+        rol: usuario.rol,
+      },
+      ruta,
+    });
+
+    const mensajeCorreo = construirMensajeOTP({
+      nombres: usuario.nombres,
+      codigo,
+      metodoTexto: 'acceso visual',
+    });
+
+    await transporter.sendMail({
+      from: process.env.SMTP_FROM || process.env.SMTP_USER,
+      to: usuario.correo,
+      subject: mensajeCorreo.subject,
+      text: mensajeCorreo.text,
+    });
+
+    return res.json({
+      requiereOTP: true,
+      correo: usuario.correo,
+      mensaje: 'Patrón visual validado. Te enviamos un código de verificación a tu correo.',
+    });
+  } catch (error) {
+    console.error('Error en login visual:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudo validar el acceso con patrón visual.' });
+  }
+});
+
+app.post('/api/auth/login-voz', async (req, res) => {
+  const correo = typeof req.body?.correo === 'string' ? req.body.correo.trim().toLowerCase() : '';
+
+  if (!correo || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) {
+    return res.status(400).json({ mensaje: 'Escribe o dicta un correo válido.' });
+  }
+
+  try {
+    const [rows] = await pool.execute(
+      `SELECT u.id_usuario, u.nombres, u.apellidos, u.correo, u.estado, r.codigo AS rol
+       FROM usuarios AS u
+       INNER JOIN roles AS r ON r.id_rol = u.id_rol
+       WHERE u.correo = ?
+       LIMIT 1`,
+      [correo]
+    );
+
+    const usuario = rows[0];
+    if (!usuario || usuario.estado !== 'activo') {
+      return res.status(401).json({ mensaje: 'Correo no encontrado o cuenta inactiva.' });
+    }
+
+    const rutasPorRol = {
+      administrador: '/administrador',
+      instructor: '/instructor',
+      aprendiz: '/aprendiz',
+    };
+    const ruta = rutasPorRol[usuario.rol];
+    if (!ruta) {
+      return res.status(403).json({ mensaje: 'El rol de esta cuenta no tiene acceso a la plataforma.' });
+    }
+
+    const codigo = generarCodigoOTP();
+    otpStore.set(usuario.correo, {
+      codigo,
+      expiraEn: Date.now() + OTP_TTL_MS,
+      usuario: {
+        id_usuario: usuario.id_usuario,
+        nombres: usuario.nombres,
+        apellidos: usuario.apellidos,
+        correo: usuario.correo,
+        rol: usuario.rol,
+      },
+      ruta,
+    });
+
+    const mensajeCorreo = construirMensajeOTP({
+      nombres: usuario.nombres,
+      codigo,
+      metodoTexto: 'acceso asistido por voz',
+    });
+
+    await transporter.sendMail({
+      from: process.env.SMTP_FROM || process.env.SMTP_USER,
+      to: usuario.correo,
+      subject: mensajeCorreo.subject,
+      text: mensajeCorreo.text,
+    });
+
+    return res.json({
+      requiereOTP: true,
+      correo: usuario.correo,
+      mensaje: 'Te enviamos un código de verificación a tu correo para escucharlo con lector de pantalla.',
+    });
+  } catch (error) {
+    console.error('Error en login por voz:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudo enviar el código de verificación por voz.' });
+  }
+});
+
+app.post('/api/auth/verificar-otp', (req, res) => {
+  const correo = typeof req.body?.correo === 'string' ? req.body.correo.trim().toLowerCase() : '';
+  const codigo = typeof req.body?.codigo === 'string' ? req.body.codigo.trim() : '';
+
+  if (!correo || !/^\d{6}$/.test(codigo)) {
+    return res.status(400).json({ mensaje: 'Ingresa un correo válido y el código de 6 dígitos.' });
+  }
+
+  const entrada = otpStore.get(correo);
+  if (!entrada || Date.now() > entrada.expiraEn) {
+    otpStore.delete(correo);
+    return res.status(401).json({ mensaje: 'El código expiró o no existe. Inicia sesión de nuevo.' });
+  }
+
+  if (entrada.codigo !== codigo) {
+    return res.status(401).json({ mensaje: 'El código ingresado es incorrecto.' });
+  }
+
+  otpStore.delete(correo);
+
+  req.session.regenerate((error) => {
+    if (error) {
+      console.error('No fue posible iniciar sesión:', error.message);
+      return res.status(500).json({ mensaje: 'No fue posible iniciar sesión. Inténtalo de nuevo.' });
+    }
+
+    req.session.usuario = entrada.usuario;
+    req.session.save((saveError) => {
+      if (saveError) {
+        console.error('No fue posible guardar la sesión:', saveError.message);
+        return res.status(500).json({ mensaje: 'No fue posible iniciar sesión. Inténtalo de nuevo.' });
+      }
+      return res.json({
+        mensaje: 'Código verificado. Ingreso correcto.',
+        usuario: req.session.usuario,
+        ruta: entrada.ruta,
+      });
+    });
+  });
 });
 
 app.get('/api/auth/me', (req, res) => {
@@ -153,7 +494,7 @@ app.get('/api/perfil', async (req, res) => {
   try {
     const [[perfil]] = await pool.execute(
       `SELECT u.id_usuario, u.tipo_documento, u.numero_documento, u.nombres, u.apellidos,
-              u.correo, u.telefono, u.estado, r.codigo AS rol,
+              u.correo, u.telefono, u.estado, u.sena_clave, r.codigo AS rol,
               GROUP_CONCAT(DISTINCT f.codigo ORDER BY f.codigo SEPARATOR ', ') AS fichas,
               GROUP_CONCAT(DISTINCT p.nombre ORDER BY p.nombre SEPARATOR ', ') AS programas,
               pa.preset_visual_dua
@@ -164,7 +505,7 @@ app.get('/api/perfil', async (req, res) => {
        LEFT JOIN preferencias_accesibilidad pa ON pa.id_usuario_aprendiz = u.id_usuario
        WHERE u.id_usuario = ?
        GROUP BY u.id_usuario, u.tipo_documento, u.numero_documento, u.nombres, u.apellidos,
-                u.correo, u.telefono, u.estado, r.codigo, pa.preset_visual_dua`,
+                u.correo, u.telefono, u.estado, u.sena_clave, r.codigo, pa.preset_visual_dua`,
       [usuario.id_usuario]
     );
     if (!perfil) return res.status(404).json({ mensaje: 'No se encontró tu perfil.' });
@@ -172,6 +513,71 @@ app.get('/api/perfil', async (req, res) => {
   } catch (error) {
     console.error('Error al consultar perfil:', error.code || error.message);
     return res.status(503).json({ mensaje: 'No se pudo cargar tu perfil.' });
+  }
+});
+
+app.patch('/api/perfil/sena-clave', async (req, res) => {
+  const usuarioSesion = req.session.usuario;
+  if (!usuarioSesion) {
+    return res.status(401).json({ mensaje: 'Inicia sesión para configurar tu seña clave.' });
+  }
+
+  const senaClave = typeof req.body?.sena_clave === 'string'
+    ? req.body.sena_clave.trim().toUpperCase()
+    : '';
+
+  if (!senaClave || senaClave.length > 20 || !/^[A-Z0-9_-]+$/.test(senaClave)) {
+    return res.status(400).json({ mensaje: 'Indica una seña/letra válida (letras, números, _ o -, máx. 20 caracteres).' });
+  }
+
+  try {
+    const [result] = await pool.execute(
+      'UPDATE usuarios SET sena_clave = ? WHERE id_usuario = ?',
+      [senaClave, usuarioSesion.id_usuario]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(404).json({ mensaje: 'No se encontró tu cuenta.' });
+    }
+
+    return res.json({
+      mensaje: `Tu seña clave (${senaClave}) quedó guardada en tu cuenta.`,
+      sena_clave: senaClave,
+    });
+  } catch (error) {
+    console.error('Error al guardar seña clave:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudo guardar tu seña clave.' });
+  }
+});
+
+app.patch('/api/perfil/patron-visual', async (req, res) => {
+  const usuarioSesion = req.session.usuario;
+  if (!usuarioSesion) {
+    return res.status(401).json({ mensaje: 'Inicia sesión para configurar tu patrón visual.' });
+  }
+
+  const patronNormalizado = normalizarPatronVisual(req.body?.patron);
+  if (!patronNormalizado || patronNormalizado.length > 120) {
+    return res.status(400).json({ mensaje: 'Selecciona un patrón visual válido de al menos 3 puntos.' });
+  }
+
+  try {
+    const [result] = await pool.execute(
+      'UPDATE usuarios SET patron_visual = ? WHERE id_usuario = ?',
+      [patronNormalizado, usuarioSesion.id_usuario]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(404).json({ mensaje: 'No se encontró tu cuenta.' });
+    }
+
+    return res.json({
+      mensaje: 'Tu patrón visual quedó guardado en tu cuenta.',
+      patron_visual: patronNormalizado,
+    });
+  } catch (error) {
+    console.error('Error al guardar patrón visual:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudo guardar tu patrón visual.' });
   }
 });
 
@@ -474,6 +880,49 @@ app.get('/api/admin/resumen', requireAdmin, async (_req, res) => {
   }
 });
 
+app.get('/api/admin/estadisticas', requireAdmin, async (_req, res) => {
+  try {
+    const [[[resumen]], [distribucion], [mensual]] = await Promise.all([
+      pool.query(
+        `SELECT
+          (SELECT COUNT(*) FROM usuarios u INNER JOIN roles r ON r.id_rol = u.id_rol WHERE r.codigo = 'aprendiz' AND u.estado = 'activo') AS aprendices,
+          (SELECT COUNT(*) FROM usuarios u INNER JOIN roles r ON r.id_rol = u.id_rol WHERE r.codigo = 'instructor' AND u.estado = 'activo') AS instructores,
+          (SELECT COUNT(*) FROM programas WHERE activo = 1) AS programas,
+          (SELECT COUNT(*) FROM ficha_cursos WHERE estado = 'activo') AS clases`
+      ),
+      pool.query(
+        `SELECT p.nombre AS label,
+                COUNT(DISTINCT CASE WHEN i.estado = 'activa' AND u.estado = 'activo' THEN i.id_usuario_aprendiz END) AS value
+         FROM programas p
+         LEFT JOIN fichas f ON f.id_programa = p.id_programa
+         LEFT JOIN inscripciones i ON i.id_ficha = f.id_ficha
+         LEFT JOIN usuarios u ON u.id_usuario = i.id_usuario_aprendiz
+         WHERE p.activo = 1
+         GROUP BY p.id_programa, p.nombre
+         ORDER BY value DESC, p.nombre ASC`
+      ),
+      pool.query(
+        `SELECT DATE_FORMAT(i.fecha_inscripcion, '%b') AS mes,
+                COUNT(*) AS valor
+         FROM inscripciones i
+         WHERE i.fecha_inscripcion IS NOT NULL
+         GROUP BY YEAR(i.fecha_inscripcion), MONTH(i.fecha_inscripcion), DATE_FORMAT(i.fecha_inscripcion, '%b')
+         ORDER BY YEAR(i.fecha_inscripcion) ASC, MONTH(i.fecha_inscripcion) ASC
+         LIMIT 6`
+      ),
+    ]);
+
+    return res.json({
+      resumen: resumen || { aprendices: 0, instructores: 0, programas: 0, clases: 0 },
+      distribucion: distribucion || [],
+      mensual: mensual || [],
+    });
+  } catch (error) {
+    console.error('Error al consultar estadísticas globales:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudieron cargar las estadísticas globales.' });
+  }
+});
+
 app.get('/api/aprendices', requireAdmin, async (_req, res) => {
   try {
     const [aprendices] = await pool.query(
@@ -540,6 +989,122 @@ app.post('/api/aprendices', requireAdmin, async (req, res) => {
   }
 });
 
+app.patch('/api/admin/usuarios/:id', requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  const tipoDocumento = typeof req.body?.tipo_documento === 'string' ? req.body.tipo_documento.trim() : '';
+  const numeroDocumento = typeof req.body?.numero_documento === 'string' ? req.body.numero_documento.trim() : '';
+  const nombres = typeof req.body?.nombres === 'string' ? req.body.nombres.trim() : '';
+  const apellidos = typeof req.body?.apellidos === 'string' ? req.body.apellidos.trim() : '';
+  const correo = typeof req.body?.correo === 'string' ? req.body.correo.trim().toLowerCase() : '';
+  const telefono = typeof req.body?.telefono === 'string' ? req.body.telefono.trim() : '';
+  const estado = typeof req.body?.estado === 'string' ? req.body.estado.trim() : 'activo';
+  const estadosPermitidos = ['activo', 'suspendido', 'inactivo'];
+
+  if (
+    !Number.isInteger(id) || id < 1 ||
+    !tipoDocumento || tipoDocumento.length > 20 ||
+    !numeroDocumento || numeroDocumento.length > 30 ||
+    !nombres || nombres.length > 100 ||
+    !apellidos || apellidos.length > 100 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo) || correo.length > 150 ||
+    telefono.length > 30 ||
+    !estadosPermitidos.includes(estado)
+  ) {
+    return res.status(400).json({ mensaje: 'Revisa los datos del usuario antes de guardar.' });
+  }
+
+  try {
+    const [result] = await pool.execute(
+      `UPDATE usuarios
+       SET tipo_documento = ?, numero_documento = ?, nombres = ?, apellidos = ?,
+           correo = ?, telefono = ?, estado = ?
+       WHERE id_usuario = ?`,
+      [tipoDocumento, numeroDocumento, nombres, apellidos, correo, telefono || null, estado, id]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(404).json({ mensaje: 'No se encontró el usuario.' });
+    }
+
+    return res.json({ mensaje: 'Datos del usuario actualizados correctamente.' });
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ mensaje: 'Ya existe otro usuario con ese correo o documento.' });
+    }
+    console.error('Error al actualizar usuario:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudieron guardar los cambios del usuario.' });
+  }
+});
+
+app.delete('/api/admin/usuarios/:id', requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) {
+    return res.status(400).json({ mensaje: 'Identificador de usuario inválido.' });
+  }
+
+  try {
+    const [result] = await pool.execute(
+      "UPDATE usuarios SET estado = 'inactivo' WHERE id_usuario = ?",
+      [id]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(404).json({ mensaje: 'No se encontró el usuario.' });
+    }
+
+    return res.json({ mensaje: 'Cuenta desactivada. El historial se conservó.' });
+  } catch (error) {
+    console.error('Error al desactivar usuario:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudo desactivar la cuenta.' });
+  }
+});
+
+app.get('/api/admin/usuarios/:id/observaciones', requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) {
+    return res.status(400).json({ mensaje: 'Identificador de usuario inválido.' });
+  }
+
+  try {
+    const [observaciones] = await pool.execute(
+      `SELECT o.id_observacion, o.observacion, o.creado_en,
+              CONCAT(u.nombres, ' ', u.apellidos) AS autor
+       FROM observaciones_usuarios AS o
+       LEFT JOIN usuarios AS u ON u.id_usuario = o.id_administrador
+       WHERE o.id_usuario = ?
+       ORDER BY o.creado_en DESC, o.id_observacion DESC`,
+      [id]
+    );
+
+    return res.json({ observaciones });
+  } catch (error) {
+    console.error('Error al consultar observaciones:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudieron cargar las observaciones.' });
+  }
+});
+
+app.post('/api/admin/usuarios/:id/observaciones', requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  const observacion = typeof req.body?.observacion === 'string' ? req.body.observacion.trim() : '';
+
+  if (!Number.isInteger(id) || id < 1 || !observacion || observacion.length > 5000) {
+    return res.status(400).json({ mensaje: 'Escribe una observación válida antes de guardar.' });
+  }
+
+  try {
+    await pool.execute(
+      `INSERT INTO observaciones_usuarios (id_usuario, id_administrador, observacion)
+       VALUES (?, ?, ?)`,
+      [id, req.session.usuario.id_usuario, observacion]
+    );
+
+    return res.status(201).json({ mensaje: 'Observación registrada.' });
+  } catch (error) {
+    console.error('Error al guardar observación:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudo guardar la observación.' });
+  }
+});
+
 app.get('/api/instructor/fichas', requireInstructor, async (req, res) => {
   try {
     const [filas] = await pool.execute(
@@ -583,6 +1148,71 @@ app.get('/api/instructor/resumen', requireInstructor, async (req, res) => {
   }
 });
 
+app.get('/api/instructor/estadisticas', requireInstructor, async (req, res) => {
+  const idInstructor = req.session.usuario.id_usuario;
+  try {
+    const [[[resumen]], [progresoClases]] = await Promise.all([
+      pool.execute(
+        `SELECT
+          (SELECT COUNT(DISTINCT i.id_usuario_aprendiz)
+           FROM ficha_instructores fi
+           INNER JOIN inscripciones i ON i.id_ficha = fi.id_ficha AND i.estado = 'activa'
+           WHERE fi.id_usuario_instructor = ? AND fi.activo = 1) AS aprendices,
+          (SELECT COUNT(DISTINCT fc.id_ficha_curso)
+           FROM ficha_cursos fc
+           INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha
+           WHERE fi.id_usuario_instructor = ? AND fi.activo = 1 AND fc.estado = 'activo') AS clases,
+          (SELECT COALESCE(
+             ROUND(
+               100 * SUM(CASE WHEN al.completada = 1 THEN 1 ELSE 0 END)
+               / NULLIF(COUNT(DISTINCT CONCAT(l.id_leccion, '-', i.id_usuario_aprendiz)), 0)
+             ),
+             0
+           )
+           FROM ficha_instructores fi
+           INNER JOIN inscripciones i ON i.id_ficha = fi.id_ficha AND i.estado = 'activa'
+           INNER JOIN ficha_cursos fc ON fc.id_ficha = fi.id_ficha AND fc.estado = 'activo'
+           INNER JOIN lecciones l ON l.id_ficha_curso = fc.id_ficha_curso AND l.publicada = 1
+           LEFT JOIN avance_lecciones al
+             ON al.id_leccion = l.id_leccion
+            AND al.id_usuario_aprendiz = i.id_usuario_aprendiz
+           WHERE fi.id_usuario_instructor = ? AND fi.activo = 1) AS progreso`,
+        [idInstructor, idInstructor, idInstructor]
+      ),
+      pool.execute(
+        `SELECT c.nombre,
+                COALESCE(
+                  ROUND(
+                    100 * COUNT(DISTINCT CASE WHEN al.completada = 1 THEN CONCAT(l.id_leccion, '-', i.id_usuario_aprendiz) END)
+                    / NULLIF(COUNT(DISTINCT CONCAT(l.id_leccion, '-', i.id_usuario_aprendiz)), 0)
+                  ),
+                  0
+                ) AS progreso
+         FROM ficha_instructores fi
+         INNER JOIN ficha_cursos fc ON fc.id_ficha = fi.id_ficha AND fc.estado = 'activo'
+         INNER JOIN cursos c ON c.id_curso = fc.id_curso
+         LEFT JOIN inscripciones i ON i.id_ficha = fi.id_ficha AND i.estado = 'activa'
+         LEFT JOIN lecciones l ON l.id_ficha_curso = fc.id_ficha_curso AND l.publicada = 1
+         LEFT JOIN avance_lecciones al
+           ON al.id_leccion = l.id_leccion
+          AND al.id_usuario_aprendiz = i.id_usuario_aprendiz
+         WHERE fi.id_usuario_instructor = ? AND fi.activo = 1
+         GROUP BY fc.id_ficha_curso, c.nombre
+         ORDER BY c.nombre ASC`,
+        [idInstructor]
+      ),
+    ]);
+
+    return res.json({
+      resumen: resumen || { aprendices: 0, clases: 0, progreso: 0 },
+      progresoClases: progresoClases || [],
+    });
+  } catch (error) {
+    console.error('Error al consultar estadísticas del instructor:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudieron cargar tus estadísticas.' });
+  }
+});
+
 app.get('/api/instructor/aprendices', requireInstructor, async (req, res) => {
   try {
     const [aprendices] = await pool.execute(
@@ -614,44 +1244,91 @@ app.post('/api/instructor/fichas/:id/cursos', requireInstructor, async (req, res
   const codigo = typeof req.body?.codigo === 'string' ? req.body.codigo.trim() : '';
   const nombre = typeof req.body?.nombre === 'string' ? req.body.nombre.trim() : '';
   const descripcion = typeof req.body?.descripcion === 'string' ? req.body.descripcion.trim() : '';
+
   if (!Number.isInteger(idFicha) || idFicha < 1 || !codigo || codigo.length > 30 || !nombre || nombre.length > 150) {
-    return res.status(400).json({ mensaje: 'Escribe un código y nombre válidos para el curso.' });
+    return res.status(400).json({ mensaje: 'Completa código y nombre válidos para el curso.' });
   }
+
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
-    const [[asignacion]] = await connection.execute(
-      'SELECT id_ficha FROM ficha_instructores WHERE id_ficha = ? AND id_usuario_instructor = ? AND activo = 1',
+    const [acceso] = await connection.execute(
+      `SELECT fi.id_ficha
+       FROM ficha_instructores fi
+       WHERE fi.id_ficha = ? AND fi.id_usuario_instructor = ? AND fi.activo = 1
+       LIMIT 1`,
       [idFicha, req.session.usuario.id_usuario]
     );
-    if (!asignacion) {
+    if (!acceso.length) {
       await connection.rollback();
-      return res.status(403).json({ mensaje: 'Solo puedes crear cursos en una ficha que tienes asignada.' });
+      return res.status(403).json({ mensaje: 'No tienes asignada esta ficha.' });
     }
-    const [curso] = await connection.execute(
-      'INSERT INTO cursos (id_creado_por, codigo, nombre, descripcion, activo) VALUES (?, ?, ?, ?, 1)',
-      [req.session.usuario.id_usuario, codigo, nombre, descripcion || null]
+
+    const [cursoRes] = await connection.execute(
+      `INSERT INTO cursos (codigo, nombre, descripcion)
+       VALUES (?, ?, ?)`,
+      [codigo, nombre, descripcion || null]
     );
-    const [fichaCurso] = await connection.execute("INSERT INTO ficha_cursos (id_ficha, id_curso, nombre_visible, estado) VALUES (?, ?, ?, 'activo')", [idFicha, curso.insertId, nombre]);
+
+    const [fcRes] = await connection.execute(
+      `INSERT INTO ficha_cursos (id_ficha, id_curso, estado)
+       VALUES (?, ?, 'activo')`,
+      [idFicha, cursoRes.insertId]
+    );
+
     await connection.commit();
-    return res.status(201).json({ mensaje: 'Curso creado y asociado a la ficha.', id_ficha_curso: fichaCurso.insertId });
+    return res.status(201).json({ mensaje: 'Curso creado y asociado a la ficha.', id_ficha_curso: fcRes.insertId });
   } catch (error) {
     await connection.rollback();
-    if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ mensaje: 'Ese código de curso ya está en uso.' });
-    console.error('Error al crear curso de ficha:', error.code || error.message);
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ mensaje: 'Ya existe un curso con ese código.' });
+    }
+    console.error('Error al crear curso de instructor:', error.code || error.message);
     return res.status(503).json({ mensaje: 'No se pudo guardar el curso.' });
-  } finally { connection.release(); }
+  } finally {
+    connection.release();
+  }
+});
+
+app.delete('/api/instructor/cursos/:id', requireInstructor, async (req, res) => {
+  const idFichaCurso = Number(req.params.id);
+  if (!Number.isInteger(idFichaCurso) || idFichaCurso < 1) {
+    return res.status(400).json({ mensaje: 'Identificador de curso inválido.' });
+  }
+
+  try {
+    const [result] = await pool.execute(
+      `UPDATE ficha_cursos fc
+       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.id_usuario_instructor = ? AND fi.activo = 1
+       SET fc.estado = 'inactivo'
+       WHERE fc.id_ficha_curso = ?`,
+      [req.session.usuario.id_usuario, idFichaCurso]
+    );
+    if (!result.affectedRows) {
+      return res.status(404).json({ mensaje: 'No se encontró el curso en tus fichas.' });
+    }
+    return res.json({ mensaje: 'Curso retirado de la ficha.' });
+  } catch (error) {
+    console.error('Error al retirar curso:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudo retirar el curso.' });
+  }
 });
 
 app.get('/api/instructor/cursos/:id/lecciones', requireInstructor, async (req, res) => {
-  const idCurso = Number(req.params.id);
+  const idFichaCurso = Number(req.params.id);
+  if (!Number.isInteger(idFichaCurso) || idFichaCurso < 1) {
+    return res.status(400).json({ mensaje: 'Identificador de curso inválido.' });
+  }
+
   try {
     const [lecciones] = await pool.execute(
-      `SELECT l.id_leccion, l.titulo, l.contenido, l.orden, l.duracion_minutos, l.publicada
-       FROM lecciones l INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = l.id_ficha_curso
-       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.activo = 1
-       WHERE l.id_ficha_curso = ? AND fi.id_usuario_instructor = ? AND l.publicada = 1 ORDER BY l.orden, l.id_leccion`,
-      [idCurso, req.session.usuario.id_usuario]
+      `SELECT l.id_leccion, l.titulo, l.contenido, l.duracion_minutos, l.orden
+       FROM lecciones l
+       INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = l.id_ficha_curso
+       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.id_usuario_instructor = ? AND fi.activo = 1
+       WHERE l.id_ficha_curso = ? AND l.publicada = 1
+       ORDER BY l.orden ASC, l.id_leccion ASC`,
+      [req.session.usuario.id_usuario, idFichaCurso]
     );
     return res.json({ lecciones });
   } catch (error) {
@@ -661,42 +1338,68 @@ app.get('/api/instructor/cursos/:id/lecciones', requireInstructor, async (req, r
 });
 
 app.post('/api/instructor/cursos/:id/lecciones', requireInstructor, async (req, res) => {
-  const idCurso = Number(req.params.id);
+  const idFichaCurso = Number(req.params.id);
   const titulo = typeof req.body?.titulo === 'string' ? req.body.titulo.trim() : '';
   const contenido = typeof req.body?.contenido === 'string' ? req.body.contenido.trim() : '';
-  const minutos = req.body?.duracion_minutos === '' || req.body?.duracion_minutos == null ? null : Number(req.body.duracion_minutos);
-  if (!Number.isInteger(idCurso) || idCurso < 1 || !titulo || titulo.length > 150 || contenido.length > 10000 ||
-      (minutos !== null && (!Number.isInteger(minutos) || minutos < 1 || minutos > 65535))) return res.status(400).json({ mensaje: 'Revisa el título, contenido y duración de la lección.' });
+  const duracion = req.body?.duracion_minutos === '' || req.body?.duracion_minutos == null
+    ? null
+    : Number(req.body.duracion_minutos);
+
+  if (!Number.isInteger(idFichaCurso) || idFichaCurso < 1 || !titulo || titulo.length > 150 ||
+      (duracion !== null && (!Number.isInteger(duracion) || duracion < 1 || duracion > 65535))) {
+    return res.status(400).json({ mensaje: 'Completa el título y una duración válida si la indicas.' });
+  }
+
   try {
-    const [result] = await pool.execute(
-      `INSERT INTO lecciones (id_ficha_curso, id_creado_por, titulo, contenido, orden, duracion_minutos, publicada)
-       SELECT fc.id_ficha_curso, ?, ?, ?, COALESCE((SELECT MAX(l2.orden) + 1 FROM lecciones l2 WHERE l2.id_ficha_curso = fc.id_ficha_curso), 1), ?, 1
-       FROM ficha_cursos fc INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.activo = 1
-       WHERE fc.id_ficha_curso = ? AND fc.estado = 'activo' AND fi.id_usuario_instructor = ?`,
-      [req.session.usuario.id_usuario, titulo, contenido || null, minutos, idCurso, req.session.usuario.id_usuario]
+    const [acceso] = await pool.execute(
+      `SELECT fc.id_ficha_curso
+       FROM ficha_cursos fc
+       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.id_usuario_instructor = ? AND fi.activo = 1
+       WHERE fc.id_ficha_curso = ? AND fc.estado = 'activo'
+       LIMIT 1`,
+      [req.session.usuario.id_usuario, idFichaCurso]
     );
-    if (!result.affectedRows) return res.status(403).json({ mensaje: 'Solo puedes crear lecciones en un curso activo de tus fichas.' });
-    return res.status(201).json({ mensaje: 'Lección publicada.' });
+    if (!acceso.length) {
+      return res.status(403).json({ mensaje: 'No tienes permiso para publicar en este curso.' });
+    }
+
+    const [[ord]] = await pool.execute(
+      'SELECT COALESCE(MAX(orden), 0) + 1 AS siguiente FROM lecciones WHERE id_ficha_curso = ?',
+      [idFichaCurso]
+    );
+
+    const [result] = await pool.execute(
+      `INSERT INTO lecciones (id_ficha_curso, titulo, contenido, duracion_minutos, orden, publicada)
+       VALUES (?, ?, ?, ?, ?, 1)`,
+      [idFichaCurso, titulo, contenido || null, duracion, ord?.siguiente || 1]
+    );
+
+    return res.status(201).json({ mensaje: 'Lección publicada.', id_leccion: result.insertId });
   } catch (error) {
     console.error('Error al crear lección:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudo guardar la lección.' });
+    return res.status(503).json({ mensaje: 'No se pudo publicar la lección.' });
   }
 });
 
 app.delete('/api/instructor/lecciones/:id', requireInstructor, async (req, res) => {
   const idLeccion = Number(req.params.id);
-  if (!Number.isInteger(idLeccion) || idLeccion < 1) return res.status(400).json({ mensaje: 'Lección inválida.' });
+  if (!Number.isInteger(idLeccion) || idLeccion < 1) {
+    return res.status(400).json({ mensaje: 'Identificador de lección inválido.' });
+  }
+
   try {
     const [result] = await pool.execute(
       `UPDATE lecciones l
        INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = l.id_ficha_curso
-       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.activo = 1
+       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.id_usuario_instructor = ? AND fi.activo = 1
        SET l.publicada = 0
-       WHERE l.id_leccion = ? AND fi.id_usuario_instructor = ? AND fc.estado = 'activo'`,
-      [idLeccion, req.session.usuario.id_usuario]
+       WHERE l.id_leccion = ?`,
+      [req.session.usuario.id_usuario, idLeccion]
     );
-    if (!result.affectedRows) return res.status(404).json({ mensaje: 'No se encontró una lección activa de tus fichas.' });
-    return res.json({ mensaje: 'Lección retirada. El avance y el historial de los aprendices se conservaron.' });
+    if (!result.affectedRows) {
+      return res.status(404).json({ mensaje: 'No se encontró la lección.' });
+    }
+    return res.json({ mensaje: 'Lección retirada.' });
   } catch (error) {
     console.error('Error al retirar lección:', error.code || error.message);
     return res.status(503).json({ mensaje: 'No se pudo retirar la lección.' });
@@ -705,22 +1408,26 @@ app.delete('/api/instructor/lecciones/:id', requireInstructor, async (req, res) 
 
 app.get('/api/instructor/cursos/:id/actividades', requireInstructor, async (req, res) => {
   const idFichaCurso = Number(req.params.id);
+  if (!Number.isInteger(idFichaCurso) || idFichaCurso < 1) {
+    return res.status(400).json({ mensaje: 'Identificador de curso inválido.' });
+  }
+
   try {
     const [actividades] = await pool.execute(
-      `SELECT a.id_actividad, a.titulo, a.instrucciones, a.tipo_actividad, a.fecha_limite, a.estado,
-              COUNT(DISTINCT ie.id_intento_entrega) AS entregas
+      `SELECT a.id_actividad, a.titulo, a.instrucciones, a.tipo_actividad, a.fecha_limite,
+              COUNT(ie.id_intento_entrega) AS entregas
        FROM actividades a
        INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = a.id_ficha_curso
-       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha
+       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.id_usuario_instructor = ? AND fi.activo = 1
        LEFT JOIN intentos_entrega ie ON ie.id_actividad = a.id_actividad
-       WHERE a.id_ficha_curso = ? AND fi.id_usuario_instructor = ? AND fi.activo = 1
-       GROUP BY a.id_actividad, a.titulo, a.instrucciones, a.tipo_actividad, a.fecha_limite, a.estado
-       ORDER BY a.creado_en DESC`,
-      [idFichaCurso, req.session.usuario.id_usuario]
+       WHERE a.id_ficha_curso = ?
+       GROUP BY a.id_actividad, a.titulo, a.instrucciones, a.tipo_actividad, a.fecha_limite
+       ORDER BY a.id_actividad DESC`,
+      [req.session.usuario.id_usuario, idFichaCurso]
     );
     return res.json({ actividades });
   } catch (error) {
-    console.error('Error al consultar actividades:', error.code || error.message);
+    console.error('Error al consultar actividades del instructor:', error.code || error.message);
     return res.status(503).json({ mensaje: 'No se pudieron cargar las actividades.' });
   }
 });
@@ -729,27 +1436,32 @@ app.post('/api/instructor/cursos/:id/actividades', requireInstructor, async (req
   const idFichaCurso = Number(req.params.id);
   const titulo = typeof req.body?.titulo === 'string' ? req.body.titulo.trim() : '';
   const instrucciones = typeof req.body?.instrucciones === 'string' ? req.body.instrucciones.trim() : '';
-  const tipo = req.body?.tipo_actividad;
-  const fechaLimite = typeof req.body?.fecha_limite === 'string' && req.body.fecha_limite ? req.body.fecha_limite.replace('T', ' ') : null;
-  const tipos = ['taller', 'evidencia', 'evaluacion', 'proyecto', 'otra'];
-  if (!Number.isInteger(idFichaCurso) || idFichaCurso < 1 || !titulo || titulo.length > 150 || !instrucciones || !tipos.includes(tipo)) {
-    return res.status(400).json({ mensaje: 'Completa título, instrucciones y tipo de actividad.' });
+  const tipoActividad = typeof req.body?.tipo_actividad === 'string' ? req.body.tipo_actividad.trim() : 'evidencia';
+  const fechaLimite = typeof req.body?.fecha_limite === 'string' && req.body.fecha_limite ? req.body.fecha_limite : null;
+
+  if (!Number.isInteger(idFichaCurso) || idFichaCurso < 1 || !titulo || titulo.length > 150 || !instrucciones) {
+    return res.status(400).json({ mensaje: 'Completa título e instrucciones de la actividad.' });
   }
+
   try {
-    const [[persona]] = await pool.execute(
-      `SELECT u.id_usuario FROM usuarios u INNER JOIN roles r ON r.id_rol = u.id_rol
-       WHERE u.id_usuario = ? AND r.codigo IN ('instructor','aprendiz')`, [id]
+    const [acceso] = await pool.execute(
+      `SELECT fc.id_ficha_curso
+       FROM ficha_cursos fc
+       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.id_usuario_instructor = ? AND fi.activo = 1
+       WHERE fc.id_ficha_curso = ? AND fc.estado = 'activo'
+       LIMIT 1`,
+      [req.session.usuario.id_usuario, idFichaCurso]
     );
-    if (!persona) return res.status(404).json({ mensaje: 'No se encontró el usuario.' });
+    if (!acceso.length) {
+      return res.status(403).json({ mensaje: 'No tienes permiso para crear actividades en este curso.' });
+    }
+
     const [result] = await pool.execute(
-      `INSERT INTO actividades (id_ficha_curso, id_creado_por, titulo, instrucciones, tipo_actividad, fecha_limite, estado)
-       SELECT fc.id_ficha_curso, ?, ?, ?, ?, ?, 'publicada'
-       FROM ficha_cursos fc INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha
-       WHERE fc.id_ficha_curso = ? AND fc.estado = 'activo' AND fi.id_usuario_instructor = ? AND fi.activo = 1`,
-      [req.session.usuario.id_usuario, titulo, instrucciones, tipo, fechaLimite, idFichaCurso, req.session.usuario.id_usuario]
+      `INSERT INTO actividades (id_ficha_curso, titulo, instrucciones, tipo_actividad, fecha_limite)
+       VALUES (?, ?, ?, ?, ?)`,
+      [idFichaCurso, titulo, instrucciones, tipoActividad, fechaLimite]
     );
-    if (!result.affectedRows) return res.status(403).json({ mensaje: 'El curso no pertenece a una ficha que tengas asignada.' });
-    return res.status(201).json({ mensaje: 'Actividad publicada.' });
+    return res.status(201).json({ mensaje: 'Actividad publicada.', id_actividad: result.insertId });
   } catch (error) {
     console.error('Error al crear actividad:', error.code || error.message);
     return res.status(503).json({ mensaje: 'No se pudo guardar la actividad.' });
@@ -759,19 +1471,19 @@ app.post('/api/instructor/cursos/:id/actividades', requireInstructor, async (req
 app.get('/api/instructor/entregas', requireInstructor, async (req, res) => {
   try {
     const [entregas] = await pool.execute(
-      `SELECT ie.id_intento_entrega, ie.numero_intento, ie.comentario_aprendiz,
-              ie.enlace_entrega, ie.fecha_entrega, a.titulo AS actividad,
-              c.nombre AS curso, f.codigo AS ficha, u.nombres, u.apellidos,
-              ei.resultado, ei.retroalimentacion
+      `SELECT ie.id_intento_entrega, ie.numero_intento,
+              a.titulo AS actividad,
+              c.nombre AS curso,
+              f.codigo AS ficha,
+              u.nombres, u.apellidos
        FROM intentos_entrega ie
        INNER JOIN actividades a ON a.id_actividad = ie.id_actividad
        INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = a.id_ficha_curso
-       INNER JOIN cursos c ON c.id_curso = fc.id_curso
+       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.id_usuario_instructor = ? AND fi.activo = 1
        INNER JOIN fichas f ON f.id_ficha = fc.id_ficha
-       INNER JOIN ficha_instructores fi ON fi.id_ficha = f.id_ficha AND fi.id_usuario_instructor = ? AND fi.activo = 1
+       INNER JOIN cursos c ON c.id_curso = fc.id_curso
        INNER JOIN usuarios u ON u.id_usuario = ie.id_usuario_aprendiz
-       LEFT JOIN evaluaciones_intento ei ON ei.id_intento_entrega = ie.id_intento_entrega
-       ORDER BY (ei.id_evaluacion_intento IS NULL) DESC, ie.fecha_entrega DESC`,
+       ORDER BY ie.id_intento_entrega DESC`,
       [req.session.usuario.id_usuario]
     );
     return res.json({ entregas });
@@ -782,27 +1494,36 @@ app.get('/api/instructor/entregas', requireInstructor, async (req, res) => {
 });
 
 app.post('/api/instructor/entregas/:id/evaluacion', requireInstructor, async (req, res) => {
-  const idIntento = Number(req.params.id);
-  const resultado = req.body?.resultado;
+  const idEntrega = Number(req.params.id);
+  const resultado = req.body?.resultado === 'desaprobado' ? 'desaprobado' : 'aprobado';
   const retroalimentacion = typeof req.body?.retroalimentacion === 'string' ? req.body.retroalimentacion.trim() : '';
-  if (!Number.isInteger(idIntento) || idIntento < 1 || !['aprobado', 'desaprobado'].includes(resultado) || retroalimentacion.length > 10000) {
-    return res.status(400).json({ mensaje: 'Selecciona aprobado o desaprobado y escribe una retroalimentación válida.' });
+
+  if (!Number.isInteger(idEntrega) || idEntrega < 1) {
+    return res.status(400).json({ mensaje: 'Identificador de entrega inválido.' });
   }
+
   try {
-    const [actualizacion] = await pool.execute(
-      `INSERT INTO evaluaciones_intento (id_intento_entrega, id_usuario_instructor, resultado, retroalimentacion)
-       SELECT ie.id_intento_entrega, ?, ?, ?
+    const [acceso] = await pool.execute(
+      `SELECT ie.id_intento_entrega
        FROM intentos_entrega ie
        INNER JOIN actividades a ON a.id_actividad = ie.id_actividad
        INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = a.id_ficha_curso
-       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha
-       WHERE ie.id_intento_entrega = ? AND fi.id_usuario_instructor = ? AND fi.activo = 1
-       ON DUPLICATE KEY UPDATE id_usuario_instructor = VALUES(id_usuario_instructor),
-         resultado = VALUES(resultado), retroalimentacion = VALUES(retroalimentacion)`,
-      [req.session.usuario.id_usuario, resultado, retroalimentacion || null, idIntento, req.session.usuario.id_usuario]
+       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.id_usuario_instructor = ? AND fi.activo = 1
+       WHERE ie.id_intento_entrega = ?
+       LIMIT 1`,
+      [req.session.usuario.id_usuario, idEntrega]
     );
-    if (!actualizacion.affectedRows) return res.status(403).json({ mensaje: 'Esa entrega no pertenece a una ficha que tengas asignada.' });
-    await pool.execute("UPDATE intentos_entrega SET estado = 'evaluado' WHERE id_intento_entrega = ?", [idIntento]);
+    if (!acceso.length) {
+      return res.status(404).json({ mensaje: 'No se encontró la entrega.' });
+    }
+
+    await pool.execute(
+      `INSERT INTO evaluaciones_intento (id_intento_entrega, id_usuario_instructor, resultado, retroalimentacion)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE resultado = VALUES(resultado), retroalimentacion = VALUES(retroalimentacion)`,
+      [idEntrega, req.session.usuario.id_usuario, resultado, retroalimentacion || null]
+    );
+
     return res.json({ mensaje: 'Evaluación guardada.' });
   } catch (error) {
     console.error('Error al evaluar entrega:', error.code || error.message);
@@ -810,11 +1531,60 @@ app.post('/api/instructor/entregas/:id/evaluacion', requireInstructor, async (re
   }
 });
 
-app.get('/api/aprendiz/cursos', requireAprendiz, async (req, res) => {
+app.get('/api/aprendiz/progreso', requireAprendiz, async (req, res) => {
+  const idAprendiz = req.session.usuario.id_usuario;
   try {
     const [cursos] = await pool.execute(
-      `SELECT fc.id_ficha_curso, COALESCE(fc.nombre_visible, c.nombre) AS nombre,
-              c.descripcion, f.codigo AS ficha, p.nombre AS programa,
+      `SELECT fc.id_ficha_curso,
+              c.nombre,
+              COUNT(DISTINCT l.id_leccion) AS lecciones_totales,
+              COUNT(DISTINCT CASE WHEN al.completada = 1 THEN l.id_leccion END) AS lecciones_completadas,
+              COALESCE(
+                ROUND(
+                  100 * COUNT(DISTINCT CASE WHEN al.completada = 1 THEN l.id_leccion END)
+                  / NULLIF(COUNT(DISTINCT l.id_leccion), 0)
+                ),
+                0
+              ) AS porcentaje
+       FROM inscripciones i
+       INNER JOIN ficha_cursos fc ON fc.id_ficha = i.id_ficha AND fc.estado = 'activo'
+       INNER JOIN cursos c ON c.id_curso = fc.id_curso
+       LEFT JOIN lecciones l ON l.id_ficha_curso = fc.id_ficha_curso AND l.publicada = 1
+       LEFT JOIN avance_lecciones al ON al.id_leccion = l.id_leccion AND al.id_usuario_aprendiz = i.id_usuario_aprendiz
+       WHERE i.id_usuario_aprendiz = ? AND i.estado = 'activa'
+       GROUP BY fc.id_ficha_curso, c.nombre
+       ORDER BY c.nombre ASC`,
+      [idAprendiz]
+    );
+
+    const leccionesTotales = cursos.reduce((acc, item) => acc + Number(item.lecciones_totales || 0), 0);
+    const leccionesCompletadas = cursos.reduce((acc, item) => acc + Number(item.lecciones_completadas || 0), 0);
+    const progreso = leccionesTotales > 0 ? Math.round((100 * leccionesCompletadas) / leccionesTotales) : 0;
+
+    return res.json({
+      resumen: {
+        progreso,
+        entregadas: leccionesCompletadas,
+        actividades: leccionesTotales,
+        lecciones_completadas: leccionesCompletadas,
+        lecciones_totales: leccionesTotales,
+      },
+      cursos,
+    });
+  } catch (error) {
+    console.error('Error al consultar progreso del aprendiz:', error.code || error.message);
+    return res.status(503).json({ mensaje: 'No se pudo cargar tu progreso.' });
+  }
+});
+
+app.get('/api/aprendiz/cursos', requireAprendiz, async (req, res) => {
+  const idAprendiz = req.session.usuario.id_usuario;
+  try {
+    const [cursos] = await pool.execute(
+      `SELECT fc.id_ficha_curso,
+              c.nombre,
+              p.nombre AS programa,
+              f.codigo AS ficha,
               GROUP_CONCAT(DISTINCT CONCAT(ui.nombres, ' ', ui.apellidos) ORDER BY ui.apellidos SEPARATOR ', ') AS instructores,
               COUNT(DISTINCT l.id_leccion) AS lecciones_totales,
               COUNT(DISTINCT CASE WHEN al.completada = 1 THEN l.id_leccion END) AS lecciones_completadas
@@ -828,42 +1598,61 @@ app.get('/api/aprendiz/cursos', requireAprendiz, async (req, res) => {
        LEFT JOIN lecciones l ON l.id_ficha_curso = fc.id_ficha_curso AND l.publicada = 1
        LEFT JOIN avance_lecciones al ON al.id_leccion = l.id_leccion AND al.id_usuario_aprendiz = i.id_usuario_aprendiz
        WHERE i.id_usuario_aprendiz = ? AND i.estado = 'activa'
-       GROUP BY fc.id_ficha_curso, fc.nombre_visible, c.nombre, c.descripcion, f.codigo, p.nombre
-       ORDER BY c.nombre`,
-      [req.session.usuario.id_usuario]
+       GROUP BY fc.id_ficha_curso, c.nombre, p.nombre, f.codigo
+       ORDER BY c.nombre ASC`,
+      [idAprendiz]
     );
-    const [actividades] = await pool.execute(
-      `SELECT a.id_actividad, a.id_ficha_curso, a.titulo, a.instrucciones, a.tipo_actividad,
-              a.permite_multiples_intentos,
-              a.fecha_limite, a.estado AS estado_actividad, ie.id_intento_entrega,
-              ie.numero_intento, ie.fecha_entrega, ei.resultado, ei.retroalimentacion,
-              COALESCE(fc.nombre_visible, c.nombre) AS curso
-       FROM actividades a
-       INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = a.id_ficha_curso
-       INNER JOIN cursos c ON c.id_curso = fc.id_curso
-       INNER JOIN inscripciones i ON i.id_ficha = fc.id_ficha AND i.id_usuario_aprendiz = ? AND i.estado = 'activa'
-       LEFT JOIN intentos_entrega ie ON ie.id_intento_entrega = (
-         SELECT ie2.id_intento_entrega FROM intentos_entrega ie2
-         WHERE ie2.id_actividad = a.id_actividad AND ie2.id_usuario_aprendiz = i.id_usuario_aprendiz
-         ORDER BY ie2.numero_intento DESC LIMIT 1
-       )
-       LEFT JOIN evaluaciones_intento ei ON ei.id_intento_entrega = ie.id_intento_entrega
-       WHERE fc.estado = 'activo' AND a.estado = 'publicada' AND (a.fecha_apertura IS NULL OR a.fecha_apertura <= NOW())
-       ORDER BY a.fecha_limite, a.id_actividad`,
-      [req.session.usuario.id_usuario]
-    );
+
     const [lecciones] = await pool.execute(
-      `SELECT l.id_leccion, l.id_ficha_curso, l.titulo, l.contenido, l.orden,
-              l.duracion_minutos, COALESCE(al.completada, 0) AS completada,
-              COALESCE(fc.nombre_visible, c.nombre) AS curso
-       FROM inscripciones i INNER JOIN ficha_cursos fc ON fc.id_ficha = i.id_ficha AND fc.estado = 'activo'
+      `SELECT l.id_leccion,
+              l.titulo,
+              l.contenido,
+              l.duracion_minutos,
+              c.nombre AS curso,
+              CASE WHEN al.completada = 1 THEN 1 ELSE 0 END AS completada
+       FROM inscripciones i
+       INNER JOIN ficha_cursos fc ON fc.id_ficha = i.id_ficha AND fc.estado = 'activo'
        INNER JOIN cursos c ON c.id_curso = fc.id_curso
        INNER JOIN lecciones l ON l.id_ficha_curso = fc.id_ficha_curso AND l.publicada = 1
        LEFT JOIN avance_lecciones al ON al.id_leccion = l.id_leccion AND al.id_usuario_aprendiz = i.id_usuario_aprendiz
-       WHERE i.id_usuario_aprendiz = ? AND i.estado = 'activa' ORDER BY c.nombre, l.orden`,
-      [req.session.usuario.id_usuario]
+       WHERE i.id_usuario_aprendiz = ? AND i.estado = 'activa'
+       ORDER BY l.id_leccion ASC`,
+      [idAprendiz]
     );
-    return res.json({ cursos, actividades, lecciones });
+
+    let actividades = [];
+    try {
+      const [filasAct] = await pool.execute(
+        `SELECT a.id_actividad,
+                a.titulo,
+                a.tipo_actividad,
+                a.instrucciones,
+                a.fecha_limite,
+                a.permite_multiples_intentos,
+                c.nombre AS curso,
+                ie.id_intento_entrega,
+                ie.numero_intento,
+                ev.resultado,
+                ev.retroalimentacion
+         FROM inscripciones i
+         INNER JOIN ficha_cursos fc ON fc.id_ficha = i.id_ficha AND fc.estado = 'activo'
+         INNER JOIN cursos c ON c.id_curso = fc.id_curso
+         INNER JOIN actividades a ON a.id_ficha_curso = fc.id_ficha_curso
+         LEFT JOIN intentos_entrega ie
+           ON ie.id_actividad = a.id_actividad
+          AND ie.id_usuario_aprendiz = i.id_usuario_aprendiz
+         LEFT JOIN evaluaciones_intento ev
+           ON ev.id_intento_entrega = ie.id_intento_entrega
+         WHERE i.id_usuario_aprendiz = ? AND i.estado = 'activa'
+         ORDER BY a.id_actividad DESC`,
+        [idAprendiz]
+      );
+      actividades = filasAct;
+    } catch (_errAct) {
+      actividades = [];
+    }
+
+    return res.json({ cursos, lecciones, actividades });
   } catch (error) {
     console.error('Error al consultar cursos del aprendiz:', error.code || error.message);
     return res.status(503).json({ mensaje: 'No se pudieron cargar tus clases.' });
@@ -872,392 +1661,80 @@ app.get('/api/aprendiz/cursos', requireAprendiz, async (req, res) => {
 
 app.post('/api/aprendiz/lecciones/:id/completar', requireAprendiz, async (req, res) => {
   const idLeccion = Number(req.params.id);
-  if (!Number.isInteger(idLeccion) || idLeccion < 1) return res.status(400).json({ mensaje: 'Lección inválida.' });
+  const idAprendiz = req.session.usuario.id_usuario;
+  if (!Number.isInteger(idLeccion) || idLeccion < 1) {
+    return res.status(400).json({ mensaje: 'Identificador de lección inválido.' });
+  }
+
   try {
-    const [[leccion]] = await pool.execute(
-      `SELECT l.id_leccion, fi.id_usuario_instructor
+    const [existe] = await pool.execute(
+      `SELECT l.id_leccion
        FROM lecciones l
        INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = l.id_ficha_curso AND fc.estado = 'activo'
-       INNER JOIN inscripciones i ON i.id_ficha = fc.id_ficha AND i.id_usuario_aprendiz = ? AND i.estado = 'activa'
-       INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha AND fi.activo = 1
-       WHERE l.id_leccion = ? AND l.publicada = 1
-       ORDER BY (fi.rol_en_ficha = 'titular') DESC, fi.id_ficha_instructor LIMIT 1`,
-      [req.session.usuario.id_usuario, idLeccion]
+       INNER JOIN inscripciones i ON i.id_ficha = fc.id_ficha AND i.estado = 'activa'
+       WHERE l.id_leccion = ? AND i.id_usuario_aprendiz = ? AND l.publicada = 1
+       LIMIT 1`,
+      [idLeccion, idAprendiz]
     );
-    if (!leccion) return res.status(404).json({ mensaje: 'La lección no está disponible para tu ficha o no tiene instructor asignado.' });
+    if (!existe.length) {
+      return res.status(404).json({ mensaje: 'No se encontró la lección para tu inscripción.' });
+    }
+
     await pool.execute(
-      `INSERT INTO avance_lecciones (id_leccion, id_usuario_aprendiz, id_usuario_instructor, completada, fecha_completado)
-       VALUES (?, ?, ?, 1, NOW())
-       ON DUPLICATE KEY UPDATE completada = 1, fecha_completado = NOW()`,
-      [leccion.id_leccion, req.session.usuario.id_usuario, leccion.id_usuario_instructor]
+      `INSERT INTO avance_lecciones (id_leccion, id_usuario_aprendiz, completada)
+       VALUES (?, ?, 1)
+       ON DUPLICATE KEY UPDATE completada = 1`,
+      [idLeccion, idAprendiz]
     );
+
     return res.json({ mensaje: 'Lección marcada como completada.' });
   } catch (error) {
-    console.error('Error al guardar avance de lección:', error.code || error.message);
+    console.error('Error al marcar lección completada:', error.code || error.message);
     return res.status(503).json({ mensaje: 'No se pudo guardar el avance.' });
   }
 });
 
 app.post('/api/aprendiz/actividades/:id/entregas', requireAprendiz, async (req, res) => {
   const idActividad = Number(req.params.id);
+  const idAprendiz = req.session.usuario.id_usuario;
   const comentario = typeof req.body?.comentario === 'string' ? req.body.comentario.trim() : '';
   const enlace = typeof req.body?.enlace === 'string' ? req.body.enlace.trim() : '';
-  if (!Number.isInteger(idActividad) || idActividad < 1 || (!comentario && !enlace) || comentario.length > 10000 || enlace.length > 500) {
-    return res.status(400).json({ mensaje: 'Escribe una respuesta o agrega un enlace válido.' });
+
+  if (!Number.isInteger(idActividad) || idActividad < 1 || (!comentario && !enlace)) {
+    return res.status(400).json({ mensaje: 'Escribe una respuesta o agrega un enlace antes de enviar.' });
   }
+
   try {
-    const [[actividad]] = await pool.execute(
-      `SELECT a.id_actividad, a.permite_multiples_intentos, a.fecha_limite
-       FROM actividades a INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = a.id_ficha_curso
-       INNER JOIN inscripciones i ON i.id_ficha = fc.id_ficha
-       WHERE a.id_actividad = ? AND i.id_usuario_aprendiz = ? AND i.estado = 'activa'
-         AND a.estado = 'publicada' AND (a.fecha_apertura IS NULL OR a.fecha_apertura <= NOW())
-         AND (a.fecha_limite IS NULL OR a.fecha_limite >= NOW())`,
-      [idActividad, req.session.usuario.id_usuario]
+    const [[conteo]] = await pool.execute(
+      `SELECT COALESCE(MAX(numero_intento), 0) + 1 AS siguiente_intento
+       FROM intentos_entrega
+       WHERE id_actividad = ? AND id_usuario_aprendiz = ?`,
+      [idActividad, idAprendiz]
     );
-    if (!actividad) return res.status(404).json({ mensaje: 'La actividad no está disponible para tu ficha o ya cerró.' });
-    const [[conteo]] = await pool.execute('SELECT COUNT(*) AS total FROM intentos_entrega WHERE id_actividad = ? AND id_usuario_aprendiz = ?', [idActividad, req.session.usuario.id_usuario]);
-    if (!actividad.permite_multiples_intentos && Number(conteo.total) > 0) return res.status(409).json({ mensaje: 'Esta actividad solo permite un intento.' });
-    const numeroIntento = Number(conteo.total) + 1;
+
     await pool.execute(
-      `INSERT INTO intentos_entrega (id_actividad, id_usuario_aprendiz, numero_intento, comentario_aprendiz, enlace_entrega, estado)
-       VALUES (?, ?, ?, ?, ?, 'enviado')`,
-      [idActividad, req.session.usuario.id_usuario, numeroIntento, comentario || null, enlace || null]
+      `INSERT INTO intentos_entrega
+       (id_actividad, id_usuario_aprendiz, numero_intento)
+       VALUES (?, ?, ?)`,
+      [idActividad, idAprendiz, conteo?.siguiente_intento || 1]
     );
-    return res.status(201).json({ mensaje: 'Tu entrega se guardó.', numero_intento: numeroIntento });
+
+    return res.status(201).json({ mensaje: 'Entrega enviada correctamente.' });
   } catch (error) {
     console.error('Error al guardar entrega:', error.code || error.message);
     return res.status(503).json({ mensaje: 'No se pudo guardar la entrega.' });
   }
 });
 
-app.get('/api/aprendiz/progreso', requireAprendiz, async (req, res) => {
-  try {
-    const [cursos] = await pool.execute(
-      `SELECT fc.id_ficha_curso, COALESCE(fc.nombre_visible, c.nombre) AS nombre,
-              COUNT(DISTINCT l.id_leccion) AS lecciones_totales,
-              COUNT(DISTINCT CASE WHEN al.completada = 1 THEN l.id_leccion END) AS lecciones_completadas
-       FROM inscripciones i
-       INNER JOIN ficha_cursos fc ON fc.id_ficha = i.id_ficha AND fc.estado = 'activo'
-       INNER JOIN cursos c ON c.id_curso = fc.id_curso
-       LEFT JOIN lecciones l ON l.id_ficha_curso = fc.id_ficha_curso AND l.publicada = 1
-       LEFT JOIN avance_lecciones al ON al.id_leccion = l.id_leccion AND al.id_usuario_aprendiz = i.id_usuario_aprendiz
-       WHERE i.id_usuario_aprendiz = ? AND i.estado = 'activa'
-       GROUP BY fc.id_ficha_curso, fc.nombre_visible, c.nombre ORDER BY c.nombre`,
-      [req.session.usuario.id_usuario]
-    );
-    const [[actividades]] = await pool.execute(
-      `SELECT COUNT(DISTINCT a.id_actividad) AS total,
-              COUNT(DISTINCT CASE WHEN ie.id_intento_entrega IS NOT NULL THEN a.id_actividad END) AS entregadas,
-              COUNT(DISTINCT CASE WHEN ie.estado = 'evaluado' THEN a.id_actividad END) AS evaluadas
-       FROM inscripciones i INNER JOIN ficha_cursos fc ON fc.id_ficha = i.id_ficha AND fc.estado = 'activo'
-       INNER JOIN actividades a ON a.id_ficha_curso = fc.id_ficha_curso AND a.estado = 'publicada'
-       LEFT JOIN intentos_entrega ie ON ie.id_actividad = a.id_actividad AND ie.id_usuario_aprendiz = i.id_usuario_aprendiz
-       WHERE i.id_usuario_aprendiz = ? AND i.estado = 'activa'`,
-      [req.session.usuario.id_usuario]
-    );
-    const cursosConProgreso = cursos.map((curso) => ({
-      ...curso,
-      porcentaje: Number(curso.lecciones_totales) ? Math.round(100 * Number(curso.lecciones_completadas) / Number(curso.lecciones_totales)) : 0,
-    }));
-    const leccionesTotales = cursosConProgreso.reduce((n, curso) => n + Number(curso.lecciones_totales), 0);
-    const leccionesCompletadas = cursosConProgreso.reduce((n, curso) => n + Number(curso.lecciones_completadas), 0);
-    return res.json({
-      cursos: cursosConProgreso,
-      resumen: {
-        cursos: cursosConProgreso.length,
-        lecciones_totales: leccionesTotales,
-        lecciones_completadas: leccionesCompletadas,
-        progreso: leccionesTotales ? Math.round(100 * leccionesCompletadas / leccionesTotales) : 0,
-        actividades: Number(actividades.total),
-        entregadas: Number(actividades.entregadas),
-        evaluadas: Number(actividades.evaluadas),
-      },
+asegurarTablaObservaciones()
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`Servidor DUAS+ escuchando en http://localhost:${PORT}`);
     });
-  } catch (error) {
-    console.error('Error al consultar progreso del aprendiz:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudo cargar tu progreso.' });
-  }
-});
-
-app.get('/api/instructor/actividad-reciente', requireInstructor, async (req, res) => {
-  try {
-    const [actividades] = await pool.execute(
-      `SELECT * FROM (
-        SELECT 'actividad' AS tipo, a.titulo, a.estado, a.creado_en AS fecha,
-               CONCAT('Ficha ', f.codigo, ' · ', c.nombre) AS detalle
-        FROM actividades a
-        INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = a.id_ficha_curso
-        INNER JOIN fichas f ON f.id_ficha = fc.id_ficha
-        INNER JOIN cursos c ON c.id_curso = fc.id_curso
-        INNER JOIN ficha_instructores fi ON fi.id_ficha = f.id_ficha AND fi.activo = 1
-        WHERE fi.id_usuario_instructor = ?
-        UNION ALL
-        SELECT 'entrega' AS tipo, a.titulo, ie.estado, ie.fecha_entrega AS fecha,
-               CONCAT('Entrega de ', u.nombres, ' ', u.apellidos, ' · Ficha ', f.codigo) AS detalle
-        FROM intentos_entrega ie
-        INNER JOIN actividades a ON a.id_actividad = ie.id_actividad
-        INNER JOIN ficha_cursos fc ON fc.id_ficha_curso = a.id_ficha_curso
-        INNER JOIN fichas f ON f.id_ficha = fc.id_ficha
-        INNER JOIN usuarios u ON u.id_usuario = ie.id_usuario_aprendiz
-        INNER JOIN ficha_instructores fi ON fi.id_ficha = f.id_ficha AND fi.activo = 1
-        WHERE fi.id_usuario_instructor = ?
-      ) actividad ORDER BY fecha DESC LIMIT 8`,
-      [req.session.usuario.id_usuario, req.session.usuario.id_usuario]
-    );
-    return res.json({ actividades });
-  } catch (error) {
-    console.error('Error al consultar actividad reciente del instructor:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudo cargar la actividad reciente.' });
-  }
-});
-
-app.get('/api/admin/estadisticas', requireAdmin, async (_req, res) => {
-  try {
-    const [[resumen]] = await pool.query(
-      `SELECT
-        (SELECT COUNT(*) FROM usuarios u INNER JOIN roles r ON r.id_rol = u.id_rol WHERE r.codigo = 'aprendiz' AND u.estado = 'activo') AS aprendices,
-        (SELECT COUNT(*) FROM usuarios u INNER JOIN roles r ON r.id_rol = u.id_rol WHERE r.codigo = 'instructor' AND u.estado = 'activo') AS instructores,
-        (SELECT COUNT(*) FROM programas WHERE activo = 1) AS programas,
-        (SELECT COUNT(*) FROM ficha_cursos WHERE estado = 'activo') AS clases,
-        (SELECT COUNT(*) FROM fichas WHERE estado = 'en_formacion') AS fichas`
-    );
-    const [distribucion] = await pool.query(
-      `SELECT p.nombre AS label, COUNT(DISTINCT i.id_usuario_aprendiz) AS value
-       FROM programas p LEFT JOIN fichas f ON f.id_programa = p.id_programa
-       LEFT JOIN inscripciones i ON i.id_ficha = f.id_ficha AND i.estado = 'activa'
-       WHERE p.activo = 1 GROUP BY p.id_programa, p.nombre ORDER BY value DESC, p.nombre LIMIT 8`
-    );
-    const [mensual] = await pool.query(
-      `SELECT DATE_FORMAT(fecha_inscripcion, '%Y-%m') AS periodo,
-              DATE_FORMAT(fecha_inscripcion, '%b') AS mes, COUNT(*) AS valor
-       FROM inscripciones WHERE fecha_inscripcion >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)
-       GROUP BY DATE_FORMAT(fecha_inscripcion, '%Y-%m'), DATE_FORMAT(fecha_inscripcion, '%b')
-       ORDER BY periodo`
-    );
-    return res.json({ resumen, distribucion, mensual });
-  } catch (error) {
-    console.error('Error al consultar estadísticas globales:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudieron cargar las estadísticas.' });
-  }
-});
-
-app.get('/api/admin/actividad-reciente', requireAdmin, async (_req, res) => {
-  try {
-    const [actividades] = await pool.query(
-      `SELECT * FROM (
-        SELECT CONCAT('Cuenta registrada: ', u.nombres, ' ', u.apellidos) AS titulo,
-               u.creado_en AS fecha, r.nombre AS tipo, u.estado AS estado
-        FROM usuarios u INNER JOIN roles r ON r.id_rol = u.id_rol
-        WHERE r.codigo IN ('instructor','aprendiz')
-        UNION ALL
-        SELECT CONCAT('Programa creado: ', p.nombre) AS titulo, p.creado_en AS fecha,
-               'Programa' AS tipo, IF(p.activo = 1, 'activo', 'inactivo') AS estado
-        FROM programas p
-        UNION ALL
-        SELECT CONCAT('Ficha creada: ', f.codigo) AS titulo, f.creado_en AS fecha,
-               CONCAT('Ficha · ', p.nombre) AS tipo, f.estado AS estado
-        FROM fichas f INNER JOIN programas p ON p.id_programa = f.id_programa
-      ) recientes ORDER BY fecha DESC LIMIT 8`
-    );
-    return res.json({ actividades });
-  } catch (error) {
-    console.error('Error al consultar actividad administrativa:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudo cargar la actividad reciente.' });
-  }
-});
-
-app.get('/api/instructor/estadisticas', requireInstructor, async (req, res) => {
-  try {
-    const [[resumen]] = await pool.execute(
-      `SELECT
-        (SELECT COUNT(DISTINCT i.id_usuario_aprendiz) FROM ficha_instructores fi INNER JOIN inscripciones i ON i.id_ficha = fi.id_ficha AND i.estado = 'activa' WHERE fi.id_usuario_instructor = ? AND fi.activo = 1) AS aprendices,
-        (SELECT COUNT(DISTINCT fc.id_ficha_curso) FROM ficha_cursos fc INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha WHERE fi.id_usuario_instructor = ? AND fi.activo = 1 AND fc.estado = 'activo') AS clases,
-        (SELECT COALESCE(ROUND(100 * SUM(CASE WHEN al.completada = 1 THEN 1 ELSE 0 END) / NULLIF(COUNT(DISTINCT CONCAT(l.id_leccion, '-', i.id_usuario_aprendiz)), 0)), 0)
-         FROM ficha_instructores fi INNER JOIN inscripciones i ON i.id_ficha = fi.id_ficha AND i.estado = 'activa'
-         INNER JOIN ficha_cursos fc ON fc.id_ficha = fi.id_ficha AND fc.estado = 'activo'
-         INNER JOIN lecciones l ON l.id_ficha_curso = fc.id_ficha_curso AND l.publicada = 1
-         LEFT JOIN avance_lecciones al ON al.id_leccion = l.id_leccion AND al.id_usuario_aprendiz = i.id_usuario_aprendiz AND al.id_usuario_instructor = fi.id_usuario_instructor
-         WHERE fi.id_usuario_instructor = ? AND fi.activo = 1) AS progreso`,
-      [req.session.usuario.id_usuario, req.session.usuario.id_usuario, req.session.usuario.id_usuario]
-    );
-    const [progresoClases] = await pool.execute(
-      `SELECT COALESCE(fc.nombre_visible, c.nombre) AS nombre,
-              COALESCE(ROUND(100 * SUM(CASE WHEN al.completada = 1 THEN 1 ELSE 0 END) / NULLIF(COUNT(DISTINCT CONCAT(l.id_leccion, '-', i.id_usuario_aprendiz)), 0)), 0) AS progreso
-       FROM ficha_instructores fi INNER JOIN inscripciones i ON i.id_ficha = fi.id_ficha AND i.estado = 'activa'
-       INNER JOIN ficha_cursos fc ON fc.id_ficha = fi.id_ficha AND fc.estado = 'activo'
-       INNER JOIN cursos c ON c.id_curso = fc.id_curso
-       LEFT JOIN lecciones l ON l.id_ficha_curso = fc.id_ficha_curso AND l.publicada = 1
-       LEFT JOIN avance_lecciones al ON al.id_leccion = l.id_leccion AND al.id_usuario_aprendiz = i.id_usuario_aprendiz
-       WHERE fi.id_usuario_instructor = ? AND fi.activo = 1
-       GROUP BY fc.id_ficha_curso, fc.nombre_visible, c.nombre ORDER BY c.nombre`,
-      [req.session.usuario.id_usuario]
-    );
-    return res.json({ resumen, progresoClases });
-  } catch (error) {
-    console.error('Error al consultar estadísticas del instructor:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudieron cargar tus estadísticas.' });
-  }
-});
-
-app.patch('/api/admin/usuarios/:id', requireAdmin, async (req, res) => {
-  const id = Number(req.params.id);
-  const { tipo_documento, numero_documento, nombres, apellidos, correo, telefono, estado } = req.body || {};
-  const correoNormalizado = typeof correo === 'string' ? correo.trim().toLowerCase() : '';
-  if (!Number.isInteger(id) || id < 1 || !tipo_documento || String(tipo_documento).length > 20 ||
-      !numero_documento || String(numero_documento).length > 30 || !nombres || String(nombres).length > 100 ||
-      !apellidos || String(apellidos).length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoNormalizado) ||
-      correoNormalizado.length > 150 || (telefono && String(telefono).length > 30) || !['activo', 'inactivo', 'suspendido'].includes(estado)) {
-    return res.status(400).json({ mensaje: 'Revisa los datos del usuario.' });
-  }
-  try {
-    const [[persona]] = await pool.execute(
-      `SELECT u.id_usuario FROM usuarios u INNER JOIN roles r ON r.id_rol = u.id_rol
-       WHERE u.id_usuario = ? AND r.codigo IN ('instructor','aprendiz')`, [id]
-    );
-    if (!persona) return res.status(404).json({ mensaje: 'No se encontró el usuario.' });
-    await pool.execute(
-      `UPDATE usuarios u INNER JOIN roles r ON r.id_rol = u.id_rol
-       SET u.tipo_documento = ?, u.numero_documento = ?, u.nombres = ?, u.apellidos = ?, u.correo = ?, u.telefono = ?, u.estado = ?
-       WHERE u.id_usuario = ? AND r.codigo IN ('instructor','aprendiz')`,
-      [tipo_documento.trim(), numero_documento.trim(), nombres.trim(), apellidos.trim(), correoNormalizado, telefono?.trim() || null, estado, id]
-    );
-    return res.json({ mensaje: 'Datos actualizados.' });
-  } catch (error) {
-    if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ mensaje: 'Ese correo o documento ya está registrado.' });
-    console.error('Error al editar usuario:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudieron actualizar los datos.' });
-  }
-});
-
-app.delete('/api/admin/usuarios/:id', requireAdmin, async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isInteger(id) || id < 1 || id === req.session.usuario.id_usuario) return res.status(400).json({ mensaje: 'No se puede desactivar esa cuenta.' });
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
-    const [[persona]] = await connection.execute(
-      `SELECT u.id_usuario, r.codigo AS rol FROM usuarios u INNER JOIN roles r ON r.id_rol = u.id_rol
-       WHERE u.id_usuario = ? AND r.codigo IN ('instructor','aprendiz') FOR UPDATE`, [id]
-    );
-    if (!persona) { await connection.rollback(); return res.status(404).json({ mensaje: 'No se encontró el usuario.' }); }
-    await connection.execute("UPDATE usuarios SET estado = 'inactivo' WHERE id_usuario = ?", [id]);
-    if (persona.rol === 'aprendiz') {
-      await connection.execute("UPDATE inscripciones SET estado = 'retiro', fecha_fin = CURDATE(), motivo_cambio = 'Cuenta desactivada por administración' WHERE id_usuario_aprendiz = ? AND estado = 'activa'", [id]);
-    } else {
-      await connection.execute('UPDATE ficha_instructores SET activo = 0, fecha_retiro = NOW() WHERE id_usuario_instructor = ? AND activo = 1', [id]);
-    }
-    await connection.commit();
-    return res.json({ mensaje: 'Cuenta desactivada. El historial académico se conservó.' });
-  } catch (error) {
-    await connection.rollback();
-    console.error('Error al desactivar usuario:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudo desactivar la cuenta.' });
-  } finally { connection.release(); }
-});
-
-app.get('/api/admin/usuarios/:id/observaciones', requireAdmin, async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ mensaje: 'Usuario inválido.' });
-  try {
-    await asegurarTablaObservaciones();
-    const [observaciones] = await pool.execute(
-      `SELECT o.id_observacion, o.observacion, o.creado_en, CONCAT(a.nombres, ' ', a.apellidos) AS autor
-       FROM observaciones_usuarios o LEFT JOIN usuarios a ON a.id_usuario = o.id_administrador
-       WHERE o.id_usuario = ? ORDER BY o.creado_en DESC`, [id]
-    );
-    return res.json({ observaciones });
-  } catch (error) {
-    console.error('Error al consultar observaciones:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudieron cargar las observaciones.' });
-  }
-});
-
-app.post('/api/admin/usuarios/:id/observaciones', requireAdmin, async (req, res) => {
-  const id = Number(req.params.id);
-  const observacion = typeof req.body?.observacion === 'string' ? req.body.observacion.trim() : '';
-  if (!Number.isInteger(id) || id < 1 || !observacion || observacion.length > 5000) return res.status(400).json({ mensaje: 'Escribe una observación de hasta 5000 caracteres.' });
-  try {
-    await asegurarTablaObservaciones();
-    const [[usuario]] = await pool.execute("SELECT u.id_usuario FROM usuarios u INNER JOIN roles r ON r.id_rol = u.id_rol WHERE u.id_usuario = ? AND r.codigo IN ('instructor','aprendiz')", [id]);
-    if (!usuario) return res.status(404).json({ mensaje: 'No se encontró el usuario.' });
-    await pool.execute('INSERT INTO observaciones_usuarios (id_usuario, id_administrador, observacion) VALUES (?, ?, ?)', [id, req.session.usuario.id_usuario, observacion]);
-    return res.status(201).json({ mensaje: 'Observación guardada.' });
-  } catch (error) {
-    console.error('Error al guardar observación:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudo guardar la observación.' });
-  }
-});
-
-app.patch('/api/fichas/:id', requireAdmin, async (req, res) => {
-  const id = Number(req.params.id);
-  const idPrograma = Number(req.body?.id_programa);
-  const codigo = typeof req.body?.codigo === 'string' ? req.body.codigo.trim() : '';
-  const { jornada, fecha_inicio, fecha_fin, estado } = req.body || {};
-  if (!Number.isInteger(id) || id < 1 || !Number.isInteger(idPrograma) || idPrograma < 1 || !codigo || codigo.length > 30 ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(fecha_inicio || '') || (fecha_fin && !/^\d{4}-\d{2}-\d{2}$/.test(fecha_fin)) ||
-      (fecha_fin && fecha_fin < fecha_inicio) || !['diurna','nocturna','mixta','fines_de_semana','virtual'].includes(jornada) ||
-      !['en_formacion','finalizada','inactiva'].includes(estado)) return res.status(400).json({ mensaje: 'Revisa los datos de la ficha.' });
-  try {
-    const [[fichaExistente]] = await pool.execute('SELECT id_ficha FROM fichas WHERE id_ficha = ?', [id]);
-    if (!fichaExistente) return res.status(404).json({ mensaje: 'No se encontró la ficha.' });
-    await pool.execute(
-      `UPDATE fichas SET id_programa = ?, codigo = ?, jornada = ?, fecha_inicio = ?, fecha_fin = ?, estado = ? WHERE id_ficha = ?`,
-      [idPrograma, codigo, jornada, fecha_inicio, fecha_fin || null, estado, id]
-    );
-    return res.json({ mensaje: 'Ficha actualizada.' });
-  } catch (error) {
-    if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ mensaje: 'Ya existe una ficha con ese código.' });
-    console.error('Error al editar ficha:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudo editar la ficha.' });
-  }
-});
-
-app.delete('/api/fichas/:id/instructores/:idInstructor', requireAdmin, async (req, res) => {
-  const idFicha = Number(req.params.id);
-  const idInstructor = Number(req.params.idInstructor);
-  if (!Number.isInteger(idFicha) || idFicha < 1 || !Number.isInteger(idInstructor) || idInstructor < 1) return res.status(400).json({ mensaje: 'Ficha o instructor inválido.' });
-  try {
-    const [result] = await pool.execute(
-      'UPDATE ficha_instructores SET activo = 0, fecha_retiro = NOW() WHERE id_ficha = ? AND id_usuario_instructor = ? AND activo = 1',
-      [idFicha, idInstructor]
-    );
-    if (!result.affectedRows) return res.status(404).json({ mensaje: 'No se encontró una asignación activa.' });
-    return res.json({ mensaje: 'Instructor retirado de la ficha. El historial se conservó.' });
-  } catch (error) {
-    console.error('Error al retirar instructor de ficha:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudo retirar al instructor de la ficha.' });
-  }
-});
-
-app.delete('/api/instructor/cursos/:id', requireInstructor, async (req, res) => {
-  const idCursoFicha = Number(req.params.id);
-  if (!Number.isInteger(idCursoFicha) || idCursoFicha < 1) return res.status(400).json({ mensaje: 'Curso inválido.' });
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
-    const [[relacion]] = await connection.execute(
-      `SELECT fc.id_ficha_curso FROM ficha_cursos fc INNER JOIN ficha_instructores fi ON fi.id_ficha = fc.id_ficha
-       WHERE fc.id_ficha_curso = ? AND fi.id_usuario_instructor = ? AND fi.activo = 1 FOR UPDATE`,
-      [idCursoFicha, req.session.usuario.id_usuario]
-    );
-    if (!relacion) { await connection.rollback(); return res.status(404).json({ mensaje: 'No encontré ese curso en tus fichas.' }); }
-    await connection.execute("UPDATE ficha_cursos SET estado = 'inactivo' WHERE id_ficha_curso = ?", [idCursoFicha]);
-    await connection.execute("UPDATE actividades SET estado = 'cerrada' WHERE id_ficha_curso = ? AND estado IN ('borrador','publicada')", [idCursoFicha]);
-    await connection.commit();
-    return res.json({ mensaje: 'Curso retirado de la ficha; sus actividades y entregas se conservaron.' });
-  } catch (error) {
-    await connection.rollback();
-    console.error('Error al retirar curso de ficha:', error.code || error.message);
-    return res.status(503).json({ mensaje: 'No se pudo retirar el curso.' });
-  } finally { connection.release(); }
-});
-
-app.listen(PORT, () => {
-  console.log(`Servidor de DUAS+ escuchando en http://localhost:${PORT}`);
-});
-
-process.on('SIGINT', async () => {
-  await pool.end();
-  process.exit(0);
-});
+  })
+  .catch((error) => {
+    console.error('Error al inicializar tabla de observaciones:', error.code || error.message);
+    app.listen(PORT, () => {
+      console.log(`Servidor DUAS+ escuchando en http://localhost:${PORT}`);
+    });
+  });
