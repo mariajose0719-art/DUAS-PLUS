@@ -1337,7 +1337,7 @@ function Login() {
                   </h2>
                 </div>
                 <p style={{ color: textMuted, fontSize: '12px', margin: 0 }}>
-                  Escribe o dicta tu correo (ej. &ldquo;sebastian arroba gmail punto com&rdquo;). Te enviaremos un código legible dígito por dígito para escucharlo con tu lector de pantalla o leer en voz alta.
+                  Escribe o dicta tu correo. Te enviaremos un código legible dígito por dígito para escucharlo con tu lector de pantalla o leer en voz alta.
                 </p>
               </div>
 
