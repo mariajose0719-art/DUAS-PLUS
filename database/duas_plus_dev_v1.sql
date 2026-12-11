@@ -3,7 +3,7 @@
 -- https://www.phpmyadmin.net/
 --
 -- Servidor: 127.0.0.1
--- Tiempo de generación: 03-12-2026 a las 02:53:54
+-- Tiempo de generación: 11-12-2026 a las 03:39:06
 -- Versión del servidor: 10.11.19-MariaDB
 -- Versión de PHP: 8.5.13
 
@@ -224,6 +224,13 @@ CREATE TABLE `ficha_instructores` (
   `fecha_retiro` datetime DEFAULT NULL,
   `activo` tinyint(1) NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+--
+-- Volcado de datos para la tabla `ficha_instructores`
+--
+
+INSERT INTO `ficha_instructores` (`id_ficha_instructor`, `id_ficha`, `id_usuario_instructor`, `id_asignado_por`, `rol_en_ficha`, `fecha_asignacion`, `fecha_retiro`, `activo`) VALUES
+(1, 1, 6, 1, 'titular', '2026-12-03 16:17:39', NULL, 1);
 
 -- --------------------------------------------------------
 
@@ -518,11 +525,12 @@ CREATE TABLE `usuarios` (
 --
 
 INSERT INTO `usuarios` (`id_usuario`, `id_rol`, `id_creado_por`, `tipo_documento`, `numero_documento`, `nombres`, `apellidos`, `correo`, `contrasena_hash`, `telefono`, `sena_clave`, `patron_visual`, `estado`, `creado_en`, `actualizado_en`) VALUES
-(1, 1, NULL, 'DEMO', 'DEMO-ADMIN-001', 'Admin', 'Demostracion', 'sebastiancuartasperez@gmail.com', '$2b$10$u.nGCKO6T60oIJpAjEQgC.ftT1hT7AkB.ohtcR.JTiRYKq99Ep01u', NULL, NULL, NULL, 'activo', '2026-12-02 21:01:30', '2026-12-02 16:07:09'),
+(1, 1, NULL, 'DEMO', 'DEMO-ADMIN-001', 'Admin', 'Demostracion', 'sebastiancuartasperez@gmail.com', '$2b$10$u.nGCKO6T60oIJpAjEQgC.ftT1hT7AkB.ohtcR.JTiRYKq99Ep01u', NULL, 'A', '1x1-2x1-3x1', 'activo', '2026-12-02 21:01:30', '2026-12-02 21:31:34'),
 (2, 1, 1, 'CC', '1000000002', 'Maria Jose', 'Velez', 'velezbuitragomariajose96@gmail.com', '$2b$10$uDVlD3vl.jRpqMhDzXekVehKwOhtR3maC/xlNOy/DByYPq81FOil2', NULL, NULL, NULL, 'activo', '2026-12-02 16:58:40', '2026-12-02 16:58:40'),
 (3, 1, 1, 'CC', '1000000003', 'Dana', 'Toro', 'danatoro2007@gmail.com', '$2b$10$KUy0LSTSTz.kc/amd1LS9e0ewwpFAqzYIp9sR9mXGNZGdVkcjnVe6', NULL, NULL, NULL, 'activo', '2026-12-02 16:58:40', '2026-12-02 16:58:40'),
 (4, 1, 1, 'CC', '1000000004', 'Camila', 'Rios', 'riososoriomariacamila@gmail.com', '$2b$10$D8GU1cZyEkEkb4ij7BE0xeGhYMzdqHJO6D.CCf1uaVqYpeUu8pJXW', NULL, NULL, NULL, 'activo', '2026-12-02 16:58:40', '2026-12-02 16:58:40'),
-(5, 3, 1, 'Cédula de ciudadanía', '1054867752', 'Sebastian', 'Cuartas Perez', 'sebastiancuartasperez4@gmail.com', '$2b$10$4TPm/MZjg7rY6iEhcUTthe7s./es6HMxhPRh9tDr/elh5QvMX8kCm', NULL, 'A', NULL, 'activo', '2026-12-02 17:32:23', '2026-12-02 18:36:01');
+(5, 3, 1, 'Cédula de ciudadanía', '1054867752', 'Sebastian', 'Cuartas Perez', 'sebastiancuartasperez4@gmail.com', '$2b$10$4TPm/MZjg7rY6iEhcUTthe7s./es6HMxhPRh9tDr/elh5QvMX8kCm', NULL, 'B', NULL, 'activo', '2026-12-02 17:32:23', '2026-12-03 15:38:42'),
+(6, 2, 1, 'Cédula de ciudadanía', '108954673', 'Rodolfo', 'Sanchez', 'sebastiancuartasperez30@gmail.com', '$2b$10$BQaRIbhrarU0qDPuPwM3fODtDesmHHvxrmHBSp5aDp9G3KPboizH6', NULL, NULL, NULL, 'activo', '2026-12-03 16:17:20', '2026-12-03 16:17:20');
 
 --
 -- Índices para tablas volcadas
@@ -806,7 +814,7 @@ ALTER TABLE `ficha_curso_instructores`
 -- AUTO_INCREMENT de la tabla `ficha_instructores`
 --
 ALTER TABLE `ficha_instructores`
-  MODIFY `id_ficha_instructor` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
+  MODIFY `id_ficha_instructor` int(10) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=2;
 
 --
 -- AUTO_INCREMENT de la tabla `inscripciones`
@@ -878,7 +886,7 @@ ALTER TABLE `sesiones_clase`
 -- AUTO_INCREMENT de la tabla `usuarios`
 --
 ALTER TABLE `usuarios`
-  MODIFY `id_usuario` int(10) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=6;
+  MODIFY `id_usuario` int(10) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=7;
 
 --
 -- Restricciones para tablas volcadas
