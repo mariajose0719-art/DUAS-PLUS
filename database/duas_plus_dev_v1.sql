@@ -3,7 +3,7 @@
 -- https://www.phpmyadmin.net/
 --
 -- Servidor: 127.0.0.1
--- Tiempo de generación: 11-12-2026 a las 03:39:06
+-- Tiempo de generación: 14-12-2026 a las 04:03:10
 -- Versión del servidor: 10.11.19-MariaDB
 -- Versión de PHP: 8.5.13
 
@@ -530,7 +530,25 @@ INSERT INTO `usuarios` (`id_usuario`, `id_rol`, `id_creado_por`, `tipo_documento
 (3, 1, 1, 'CC', '1000000003', 'Dana', 'Toro', 'danatoro2007@gmail.com', '$2b$10$KUy0LSTSTz.kc/amd1LS9e0ewwpFAqzYIp9sR9mXGNZGdVkcjnVe6', NULL, NULL, NULL, 'activo', '2026-12-02 16:58:40', '2026-12-02 16:58:40'),
 (4, 1, 1, 'CC', '1000000004', 'Camila', 'Rios', 'riososoriomariacamila@gmail.com', '$2b$10$D8GU1cZyEkEkb4ij7BE0xeGhYMzdqHJO6D.CCf1uaVqYpeUu8pJXW', NULL, NULL, NULL, 'activo', '2026-12-02 16:58:40', '2026-12-02 16:58:40'),
 (5, 3, 1, 'Cédula de ciudadanía', '1054867752', 'Sebastian', 'Cuartas Perez', 'sebastiancuartasperez4@gmail.com', '$2b$10$4TPm/MZjg7rY6iEhcUTthe7s./es6HMxhPRh9tDr/elh5QvMX8kCm', NULL, 'B', NULL, 'activo', '2026-12-02 17:32:23', '2026-12-03 15:38:42'),
-(6, 2, 1, 'Cédula de ciudadanía', '108954673', 'Rodolfo', 'Sanchez', 'sebastiancuartasperez30@gmail.com', '$2b$10$BQaRIbhrarU0qDPuPwM3fODtDesmHHvxrmHBSp5aDp9G3KPboizH6', NULL, NULL, NULL, 'activo', '2026-12-03 16:17:20', '2026-12-03 16:17:20');
+(6, 2, 1, 'Cédula de ciudadanía', '108954673', 'Rodolfo', 'Sanchez', 'sebastiancuartasperez30@gmail.com', '$2b$10$BQaRIbhrarU0qDPuPwM3fODtDesmHHvxrmHBSp5aDp9G3KPboizH6', NULL, 'O', '1x1-2x1-3x1', 'activo', '2026-12-03 16:17:20', '2026-12-11 18:41:33');
+
+-- --------------------------------------------------------
+
+--
+-- Estructura de tabla para la tabla `usuario_preguntas_voz`
+--
+
+CREATE TABLE `usuario_preguntas_voz` (
+  `id` int(10) UNSIGNED NOT NULL,
+  `usuario_id` int(10) UNSIGNED NOT NULL,
+  `clave_pregunta` varchar(50) NOT NULL,
+  `texto_pregunta` varchar(255) NOT NULL,
+  `respuesta_hash` varchar(255) NOT NULL,
+  `veces_usada` int(10) UNSIGNED NOT NULL DEFAULT 0,
+  `ultimo_uso` datetime DEFAULT NULL,
+  `creado_en` datetime NOT NULL DEFAULT current_timestamp(),
+  `actualizado_en` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Índices para tablas volcadas
@@ -747,6 +765,13 @@ ALTER TABLE `usuarios`
   ADD KEY `idx_usuarios_creado_por` (`id_creado_por`);
 
 --
+-- Indices de la tabla `usuario_preguntas_voz`
+--
+ALTER TABLE `usuario_preguntas_voz`
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_usuario_ultimo_uso` (`usuario_id`,`ultimo_uso`);
+
+--
 -- AUTO_INCREMENT de las tablas volcadas
 --
 
@@ -887,6 +912,12 @@ ALTER TABLE `sesiones_clase`
 --
 ALTER TABLE `usuarios`
   MODIFY `id_usuario` int(10) UNSIGNED NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=7;
+
+--
+-- AUTO_INCREMENT de la tabla `usuario_preguntas_voz`
+--
+ALTER TABLE `usuario_preguntas_voz`
+  MODIFY `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT;
 
 --
 -- Restricciones para tablas volcadas
@@ -1051,6 +1082,12 @@ ALTER TABLE `sesiones_clase`
 ALTER TABLE `usuarios`
   ADD CONSTRAINT `fk_usuarios_creado_por` FOREIGN KEY (`id_creado_por`) REFERENCES `usuarios` (`id_usuario`) ON UPDATE CASCADE,
   ADD CONSTRAINT `fk_usuarios_rol` FOREIGN KEY (`id_rol`) REFERENCES `roles` (`id_rol`) ON UPDATE CASCADE;
+
+--
+-- Filtros para la tabla `usuario_preguntas_voz`
+--
+ALTER TABLE `usuario_preguntas_voz`
+  ADD CONSTRAINT `fk_voz_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `usuarios` (`id_usuario`) ON DELETE CASCADE;
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;

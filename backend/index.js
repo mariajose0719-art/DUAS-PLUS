@@ -63,6 +63,24 @@ function normalizarPatronVisual(patron) {
     .join('-');
 }
 
+function normalizarRespuestaVoz(texto) {
+  if (typeof texto !== 'string') return '';
+  return texto
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hashearRespuestaVoz(respuestaNormalizada) {
+  return crypto
+    .createHmac('sha256', sessionSecret)
+    .update(respuestaNormalizada)
+    .digest('hex');
+}
+
 const pool = mysql.createPool({
   host: process.env.DB_HOST || '127.0.0.1',
   port: Number(process.env.DB_PORT || 3306),
@@ -73,6 +91,45 @@ const pool = mysql.createPool({
   connectionLimit: 5,
   charset: 'utf8mb4',
 });
+
+async function resolverUsuarioVoz({ req, usuarioIdInput, correoInput }) {
+  if (req.session?.usuario?.id_usuario) {
+    const [rows] = await pool.execute(
+      `SELECT id_usuario, nombres, apellidos, correo, estado
+       FROM usuarios
+       WHERE id_usuario = ?
+       LIMIT 1`,
+      [Number(req.session.usuario.id_usuario)]
+    );
+    return rows[0] || null;
+  }
+
+  const usuarioId = Number(usuarioIdInput);
+  if (Number.isInteger(usuarioId) && usuarioId >= 1) {
+    const [rows] = await pool.execute(
+      `SELECT id_usuario, nombres, apellidos, correo, estado
+       FROM usuarios
+       WHERE id_usuario = ?
+       LIMIT 1`,
+      [usuarioId]
+    );
+    return rows[0] || null;
+  }
+
+  const correo = typeof correoInput === 'string' ? correoInput.trim().toLowerCase() : '';
+  if (correo) {
+    const [rows] = await pool.execute(
+      `SELECT id_usuario, nombres, apellidos, correo, estado
+       FROM usuarios
+       WHERE correo = ?
+       LIMIT 1`,
+      [correo]
+    );
+    return rows[0] || null;
+  }
+
+  return null;
+}
 
 app.use(cors({ origin: FRONTEND_ORIGIN, credentials: true }));
 app.use(express.json({ limit: '20kb' }));
@@ -407,6 +464,265 @@ app.post('/api/auth/login-voz', async (req, res) => {
   }
 });
 
+// =========================================================================
+// MÓDULO NUEVO: RETOS ROTATIVOS POR VOZ (usuario_preguntas_voz)
+// =========================================================================
+
+app.get('/api/voz/preguntas', async (req, res) => {
+  try {
+    const usuario = await resolverUsuarioVoz({
+      req,
+      usuarioIdInput: req.query?.usuario_id,
+      correoInput: req.query?.correo,
+    });
+
+    if (!usuario || usuario.estado !== 'activo') {
+      return res.status(404).json({ ok: false, mensaje: 'Usuario no encontrado o cuenta inactiva.' });
+    }
+
+    const [preguntas] = await pool.execute(
+      `SELECT id, clave_pregunta, texto_pregunta, veces_usada, ultimo_uso, actualizado_en
+       FROM usuario_preguntas_voz
+       WHERE usuario_id = ?
+       ORDER BY id ASC`,
+      [usuario.id_usuario]
+    );
+
+    return res.json({
+      ok: true,
+      usuario_id: usuario.id_usuario,
+      preguntas,
+    });
+  } catch (error) {
+    console.error('Error en GET /api/voz/preguntas:', error.code || error.message);
+    return res.status(503).json({ ok: false, mensaje: 'No se pudieron consultar las preguntas de voz.' });
+  }
+});
+
+app.post('/api/voz/preguntas', async (req, res) => {
+  const preguntasInput = Array.isArray(req.body?.preguntas) ? req.body.preguntas : [];
+
+  try {
+    const usuario = await resolverUsuarioVoz({
+      req,
+      usuarioIdInput: req.body?.usuario_id,
+      correoInput: req.body?.correo,
+    });
+
+    if (!usuario || usuario.estado !== 'activo') {
+      return res.status(404).json({ ok: false, mensaje: 'Usuario no encontrado o cuenta inactiva.' });
+    }
+
+    if (preguntasInput.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        mensaje: 'Debes enviar al menos una pregunta clave con su respuesta.',
+      });
+    }
+
+    const guardadas = [];
+
+    for (const item of preguntasInput) {
+      const clavePregunta = typeof item?.clave_pregunta === 'string'
+        ? item.clave_pregunta.trim().toLowerCase().slice(0, 50)
+        : '';
+      const textoPregunta = typeof item?.texto_pregunta === 'string'
+        ? item.texto_pregunta.trim().slice(0, 255)
+        : '';
+      const respuestaLimpia = normalizarRespuestaVoz(item?.respuesta);
+
+      if (!clavePregunta || !textoPregunta || !respuestaLimpia) {
+        return res.status(400).json({
+          ok: false,
+          mensaje: `Completa la clave, el texto de la pregunta y una respuesta válida para "${clavePregunta || 'pregunta'}".`,
+        });
+      }
+
+      const respuestaHash = hashearRespuestaVoz(respuestaLimpia);
+
+      const [existente] = await pool.execute(
+        `SELECT id
+         FROM usuario_preguntas_voz
+         WHERE usuario_id = ? AND clave_pregunta = ?
+         LIMIT 1`,
+        [usuario.id_usuario, clavePregunta]
+      );
+
+      if (existente.length > 0) {
+        await pool.execute(
+          `UPDATE usuario_preguntas_voz
+           SET texto_pregunta = ?, respuesta_hash = ?, actualizado_en = CURRENT_TIMESTAMP
+           WHERE id = ? AND usuario_id = ?`,
+          [textoPregunta, respuestaHash, existente[0].id, usuario.id_usuario]
+        );
+        guardadas.push({ id: existente[0].id, clave_pregunta: clavePregunta, texto_pregunta: textoPregunta });
+      } else {
+        const [insertado] = await pool.execute(
+          `INSERT INTO usuario_preguntas_voz
+             (usuario_id, clave_pregunta, texto_pregunta, respuesta_hash)
+           VALUES (?, ?, ?, ?)`,
+          [usuario.id_usuario, clavePregunta, textoPregunta, respuestaHash]
+        );
+        guardadas.push({ id: insertado.insertId, clave_pregunta: clavePregunta, texto_pregunta: textoPregunta });
+      }
+    }
+
+    return res.status(201).json({
+      ok: true,
+      mensaje: 'Preguntas clave de voz guardadas correctamente.',
+      usuario_id: usuario.id_usuario,
+      preguntas: guardadas,
+    });
+  } catch (error) {
+    console.error('Error en POST /api/voz/preguntas:', error.code || error.message);
+    return res.status(503).json({ ok: false, mensaje: 'No se pudieron guardar las preguntas de voz.' });
+  }
+});
+
+app.post('/api/voz/reto', async (req, res) => {
+  try {
+    const usuario = await resolverUsuarioVoz({
+      req,
+      usuarioIdInput: req.body?.usuario_id,
+      correoInput: req.body?.correo,
+    });
+
+    if (!usuario || usuario.estado !== 'activo') {
+      return res.status(404).json({ ok: false, mensaje: 'Usuario no encontrado o cuenta inactiva.' });
+    }
+
+    const [todas] = await pool.execute(
+      `SELECT id, clave_pregunta, texto_pregunta, ultimo_uso
+       FROM usuario_preguntas_voz
+       WHERE usuario_id = ?
+       ORDER BY (ultimo_uso IS NULL) DESC, ultimo_uso ASC, id ASC`,
+      [usuario.id_usuario]
+    );
+
+    if (todas.length === 0) {
+      return res.json({
+        ok: true,
+        tiene_retos: false,
+        reto: null,
+        mensaje: 'Este usuario aún no tiene preguntas clave de voz configuradas.',
+      });
+    }
+
+    let candidatos = todas;
+
+    if (todas.length > 1) {
+      const [ultimaUsada] = await pool.execute(
+        `SELECT id
+         FROM usuario_preguntas_voz
+         WHERE usuario_id = ? AND ultimo_uso IS NOT NULL
+         ORDER BY ultimo_uso DESC, id DESC
+         LIMIT 1`,
+        [usuario.id_usuario]
+      );
+
+      if (ultimaUsada.length > 0) {
+        const sinUltima = todas.filter((fila) => fila.id !== ultimaUsada[0].id);
+        if (sinUltima.length > 0) {
+          candidatos = sinUltima;
+        }
+      }
+    }
+
+    const elegido = candidatos[Math.floor(Math.random() * candidatos.length)];
+
+    await pool.execute(
+      `UPDATE usuario_preguntas_voz
+       SET ultimo_uso = CURRENT_TIMESTAMP, veces_usada = veces_usada + 1
+       WHERE id = ? AND usuario_id = ?`,
+      [elegido.id, usuario.id_usuario]
+    );
+
+    return res.json({
+      ok: true,
+      tiene_retos: true,
+      usuario_id: usuario.id_usuario,
+      reto: {
+        desafio_id: elegido.id,
+        clave_pregunta: elegido.clave_pregunta,
+        texto_pregunta: elegido.texto_pregunta,
+      },
+    });
+  } catch (error) {
+    console.error('Error en POST /api/voz/reto:', error.code || error.message);
+    return res.status(503).json({ ok: false, mensaje: 'No se pudo generar el reto por voz.' });
+  }
+});
+
+app.post('/api/voz/validar', async (req, res) => {
+  const desafioId = Number(req.body?.desafio_id);
+  const respuestaVoz = typeof req.body?.respuesta_voz === 'string' ? req.body.respuesta_voz : '';
+
+  if (!Number.isInteger(desafioId) || desafioId < 1 || !respuestaVoz.trim()) {
+    return res.status(400).json({
+      ok: false,
+      valido: false,
+      mensaje: 'Indica el reto y pronuncia o escribe tu respuesta clave.',
+    });
+  }
+
+  try {
+    const usuario = await resolverUsuarioVoz({
+      req,
+      usuarioIdInput: req.body?.usuario_id,
+      correoInput: req.body?.correo,
+    });
+
+    if (!usuario || usuario.estado !== 'activo') {
+      return res.status(404).json({ ok: false, valido: false, mensaje: 'Usuario no encontrado o cuenta inactiva.' });
+    }
+
+    const [filas] = await pool.execute(
+      `SELECT id, respuesta_hash
+       FROM usuario_preguntas_voz
+       WHERE id = ? AND usuario_id = ?
+       LIMIT 1`,
+      [desafioId, usuario.id_usuario]
+    );
+
+    if (filas.length === 0) {
+      return res.status(404).json({ ok: false, valido: false, mensaje: 'El reto de voz no corresponde a este usuario.' });
+    }
+
+    const respuestaLimpia = normalizarRespuestaVoz(respuestaVoz);
+    if (!respuestaLimpia) {
+      return res.status(400).json({
+        ok: false,
+        valido: false,
+        mensaje: 'No se detectó una palabra o respuesta válida. Inténtalo de nuevo.',
+      });
+    }
+
+    const hashIntento = hashearRespuestaVoz(respuestaLimpia);
+    const hashGuardado = String(filas[0].respuesta_hash || '');
+
+    const bufIntento = Buffer.from(hashIntento, 'utf8');
+    const bufGuardado = Buffer.from(hashGuardado, 'utf8');
+    const coincide = bufIntento.length === bufGuardado.length && crypto.timingSafeEqual(bufIntento, bufGuardado);
+
+    if (!coincide) {
+      return res.status(401).json({
+        ok: false,
+        valido: false,
+        mensaje: 'La respuesta dictada no coincide con tu palabra clave registrada.',
+      });
+    }
+
+    return res.json({
+      ok: true,
+      valido: true,
+      mensaje: 'Respuesta clave por voz verificada correctamente.',
+    });
+  } catch (error) {
+    console.error('Error en POST /api/voz/validar:', error.code || error.message);
+    return res.status(503).json({ ok: false, valido: false, mensaje: 'No se pudo validar la respuesta por voz.' });
+  }
+});
+
 app.post('/api/auth/verificar-otp', (req, res) => {
   const correo = typeof req.body?.correo === 'string' ? req.body.correo.trim().toLowerCase() : '';
   const codigo = typeof req.body?.codigo === 'string' ? req.body.codigo.trim() : '';
@@ -485,6 +801,24 @@ async function asegurarTablaObservaciones() {
     observacion TEXT NOT NULL,
     creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_observaciones_usuario (id_usuario, creado_en)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+}
+
+async function asegurarTablaPreguntasVoz() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS usuario_preguntas_voz (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    usuario_id INT UNSIGNED NOT NULL,
+    clave_pregunta VARCHAR(50) NOT NULL,
+    texto_pregunta VARCHAR(255) NOT NULL,
+    respuesta_hash VARCHAR(255) NOT NULL,
+    veces_usada INT UNSIGNED NOT NULL DEFAULT 0,
+    ultimo_uso DATETIME NULL,
+    creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    actualizado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_usuario_ultimo_uso (usuario_id, ultimo_uso),
+    CONSTRAINT fk_voz_usuario
+      FOREIGN KEY (usuario_id) REFERENCES usuarios(id_usuario)
+      ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 }
 
@@ -1726,14 +2060,14 @@ app.post('/api/aprendiz/actividades/:id/entregas', requireAprendiz, async (req, 
   }
 });
 
-asegurarTablaObservaciones()
+Promise.all([asegurarTablaObservaciones(), asegurarTablaPreguntasVoz()])
   .then(() => {
     app.listen(PORT, () => {
       console.log(`Servidor DUAS+ escuchando en http://localhost:${PORT}`);
     });
   })
   .catch((error) => {
-    console.error('Error al inicializar tabla de observaciones:', error.code || error.message);
+    console.error('Error al inicializar tablas auxiliares:', error.code || error.message);
     app.listen(PORT, () => {
       console.log(`Servidor DUAS+ escuchando en http://localhost:${PORT}`);
     });

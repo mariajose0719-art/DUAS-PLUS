@@ -22,7 +22,3 @@ body {
   transition: background-color 0.3s ease, color 0.3s ease, font-size 0.3s ease;
   overflow-x: hidden;
 }
-
-/* ... resto de tu CSS ya existente, pero usando variables CSS en lugar de valores fijos */
-/* Por ejemplo, reemplazar colores fijos por var(--color-primary), etc. */
-/* Esto lo haremos gradualmente en los componentes, pero puedes ir adaptando */

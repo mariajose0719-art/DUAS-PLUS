@@ -18,6 +18,13 @@ const PUNTOS_DISPONIBLES = [
   { id: 5, x: 50, y: 50 },
 ];
 
+const PREGUNTAS_RETO_VOZ = [
+  { clave_pregunta: 'mascota', texto_pregunta: '¿Cuál es el nombre de tu mascota?' },
+  { clave_pregunta: 'fecha_nacimiento', texto_pregunta: '¿Cuál es tu fecha de nacimiento?' },
+  { clave_pregunta: 'segundo_apellido', texto_pregunta: '¿Cuál es tu segundo apellido?' },
+  { clave_pregunta: 'ciudad_infancia', texto_pregunta: '¿En qué ciudad pasaste tu infancia?' },
+];
+
 function serializarPatron(puntos) {
   if (!Array.isArray(puntos)) return '';
   return puntos.map((p) => `${p.id}x${p.toques}`).join('-');
@@ -82,10 +89,20 @@ function Login() {
   const [correoVisual, setCorreoVisual] = useState('');
   const [puntosSeleccionados, setPuntosSeleccionados] = useState([]);
 
-  // Modo Voz / Audio
+  // Modo Voz / Audio + Reto rotativo por palabra clave
   const [correoVoz, setCorreoVoz] = useState('');
   const [escuchandoVoz, setEscuchandoVoz] = useState(false);
   const [transcripcionVoz, setTranscripcionVoz] = useState('');
+  const [subpasoVoz, setSubpasoVoz] = useState('correo'); // 'correo' | 'reto' | 'configurar'
+  const [retoVozActual, setRetoVozActual] = useState(null);
+  const [respuestaRetoVoz, setRespuestaRetoVoz] = useState('');
+  const [escuchandoRetoVoz, setEscuchandoRetoVoz] = useState(false);
+  const [respuestasConfigVoz, setRespuestasConfigVoz] = useState({
+    mascota: '',
+    fecha_nacimiento: '',
+    segundo_apellido: '',
+    ciudad_infancia: '',
+  });
 
   // Modo Código / OTP
   const [emailOTP, setEmailOTP] = useState('');
@@ -106,6 +123,7 @@ function Login() {
   const knnClassifierRef = useRef(null);
   const otpInputRef = useRef(null);
   const recognitionRef = useRef(null);
+  const retoRecognitionRef = useRef(null);
 
   const hablarTexto = (texto, forzar = false) => {
     try {
@@ -352,6 +370,12 @@ function Login() {
     } catch (_) {}
     recognitionRef.current = null;
     setEscuchandoVoz(false);
+
+    try {
+      retoRecognitionRef.current?.stop();
+    } catch (_) {}
+    retoRecognitionRef.current = null;
+    setEscuchandoRetoVoz(false);
   };
 
   useEffect(() => {
@@ -516,7 +540,7 @@ function Login() {
     }
   };
 
-  // ===== MODO VOZ / AUDIO =====
+  // ===== MODO VOZ / AUDIO + RETO ROTATIVO POR PALABRA CLAVE =====
   const iniciarDictadoCorreo = () => {
     setMensajeError('');
     setMensajeExito('');
@@ -618,6 +642,223 @@ function Login() {
     }
   };
 
+  const enviarOTPCorreoVoz = async (correoLimpio) => {
+    const resp = await fetch(`${API_URL}/api/auth/login-voz`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        correo: correoLimpio,
+        transcripcion: transcripcionVoz.trim(),
+      }),
+    });
+
+    const data = await resp.json();
+
+    if (!resp.ok) {
+      reportarError(data.mensaje || 'No se pudo enviar el código de verificación por voz.');
+      return;
+    }
+
+    const destinoCorreo = data.correo || correoLimpio;
+    setSubpasoVoz('correo');
+    setRetoVozActual(null);
+    setRespuestaRetoVoz('');
+    setEmailOTP(destinoCorreo);
+    setCodigoIngresado('');
+    setPasoOTP(2);
+    reportarExito(
+      data.mensaje || 'Te enviamos un código de verificación a tu correo.',
+      `Código enviado a ${destinoCorreo}. Ábrelo con tu lector de pantalla o leer en voz alta e ingresa los 6 dígitos.`
+    );
+  };
+
+  const solicitarRetoVozRotativo = async (correoLimpio, leerPregunta = true) => {
+    const resp = await fetch(`${API_URL}/api/voz/reto`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ correo: correoLimpio }),
+    });
+
+    const data = await resp.json();
+
+    if (!resp.ok || !data.ok) {
+      return { error: data.mensaje || 'No se pudo consultar el reto de voz.' };
+    }
+
+    if (!data.tiene_retos || !data.reto) {
+      return { sinRetos: true };
+    }
+
+    setRetoVozActual(data.reto);
+    setRespuestaRetoVoz('');
+    setSubpasoVoz('reto');
+    setMensajeError('');
+    setMensajeExito('Reto de seguridad por voz listo. Escucha la pregunta y dicta o escribe tu palabra clave.');
+    if (leerPregunta) {
+      hablarTexto(data.reto.texto_pregunta, true);
+    }
+    return { reto: data.reto };
+  };
+
+  const iniciarDictadoRespuestaReto = () => {
+    setMensajeError('');
+
+    const SpeechRec =
+      typeof window !== 'undefined' &&
+      (window.SpeechRecognition || window.webkitSpeechRecognition);
+
+    if (!SpeechRec) {
+      reportarError('Este navegador no soporta dictado por voz. Escribe tu palabra clave en el campo.');
+      return;
+    }
+
+    detenerDictadoVoz();
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'es-CO';
+      rec.interimResults = false;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+
+      rec.onstart = () => {
+        setEscuchandoRetoVoz(true);
+        hablarTexto('Escuchando tu palabra clave.');
+      };
+
+      rec.onresult = (event) => {
+        const dicho = (event.results?.[0]?.[0]?.transcript || '').trim();
+        if (dicho) {
+          setRespuestaRetoVoz(dicho);
+          setMensajeExito(`Escuché: "${dicho}". Pulsa Validar palabra clave para continuar.`);
+          hablarTexto(`Escuché ${dicho}`);
+        }
+      };
+
+      rec.onerror = (event) => {
+        setEscuchandoRetoVoz(false);
+        if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
+          reportarError('Permiso de micrófono denegado. Habilita el micrófono o escribe tu respuesta.');
+        } else {
+          reportarError('No se captó bien tu voz. Intenta hablar de nuevo o escribe la respuesta.');
+        }
+      };
+
+      rec.onend = () => {
+        setEscuchandoRetoVoz(false);
+      };
+
+      retoRecognitionRef.current = rec;
+      rec.start();
+    } catch (err) {
+      console.error('Error al iniciar dictado de reto por voz:', err);
+      setEscuchandoRetoVoz(false);
+      reportarError('No se pudo activar el micrófono para el reto de voz.');
+    }
+  };
+
+  const handleValidarRetoVoz = async (e) => {
+    e.preventDefault();
+    setMensajeError('');
+    setMensajeExito('');
+
+    const correoLimpio = correoVoz.trim().toLowerCase();
+    if (!retoVozActual?.desafio_id || !respuestaRetoVoz.trim()) {
+      reportarError('Dicta o escribe tu palabra clave antes de validar.');
+      return;
+    }
+
+    setEnviando(true);
+    try {
+      const resp = await fetch(`${API_URL}/api/voz/validar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          correo: correoLimpio,
+          desafio_id: retoVozActual.desafio_id,
+          respuesta_voz: respuestaRetoVoz.trim(),
+        }),
+      });
+
+      const data = await resp.json();
+
+      if (!resp.ok || !data.valido) {
+        reportarError(data.mensaje || 'La palabra clave no coincide. Intenta nuevamente.');
+        return;
+      }
+
+      hablarTexto('Palabra clave verificada. Enviando código a tu correo.', true);
+      await enviarOTPCorreoVoz(correoLimpio);
+    } catch (error) {
+      console.error('Error al validar reto de voz:', error);
+      reportarError('No se pudo validar tu palabra clave con el servidor.');
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  const handleGuardarPreguntasVoz = async (e) => {
+    e.preventDefault();
+    setMensajeError('');
+    setMensajeExito('');
+
+    const correoLimpio = correoVoz.trim().toLowerCase();
+    if (!correoLimpio || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoLimpio)) {
+      reportarError('Escribe o dicta primero el correo de tu cuenta.');
+      return;
+    }
+
+    const preguntasListas = PREGUNTAS_RETO_VOZ
+      .map((p) => ({
+        clave_pregunta: p.clave_pregunta,
+        texto_pregunta: p.texto_pregunta,
+        respuesta: (respuestasConfigVoz[p.clave_pregunta] || '').trim(),
+      }))
+      .filter((item) => item.respuesta.length > 0);
+
+    if (preguntasListas.length === 0) {
+      reportarError('Completa al menos una palabra clave para guardar.');
+      return;
+    }
+
+    setEnviando(true);
+    try {
+      const resp = await fetch(`${API_URL}/api/voz/preguntas`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          correo: correoLimpio,
+          preguntas: preguntasListas,
+        }),
+      });
+
+      const data = await resp.json();
+
+      if (!resp.ok || !data.ok) {
+        reportarError(data.mensaje || 'No se pudieron guardar tus palabras clave.');
+        return;
+      }
+
+      setRespuestasConfigVoz({
+        mascota: '',
+        fecha_nacimiento: '',
+        segundo_apellido: '',
+        ciudad_infancia: '',
+      });
+      hablarTexto('Palabras clave guardadas. Generando reto por voz.', true);
+      await solicitarRetoVozRotativo(correoLimpio, true);
+    } catch (error) {
+      console.error('Error al guardar preguntas de voz:', error);
+      reportarError('No se pudo guardar la configuración de palabras clave.');
+    } finally {
+      setEnviando(false);
+    }
+  };
+
   const handleSubmitVoz = async (e) => {
     e.preventDefault();
     setMensajeError('');
@@ -629,36 +870,22 @@ function Login() {
       return;
     }
 
+    detenerDictadoVoz();
     setEnviando(true);
     try {
-      const resp = await fetch(`${API_URL}/api/auth/login-voz`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          correo: correoLimpio,
-          transcripcion: transcripcionVoz.trim(),
-        }),
-      });
-
-      const data = await resp.json();
-
-      if (!resp.ok) {
-        reportarError(data.mensaje || 'No se pudo enviar el código de verificación por voz.');
+      const estadoReto = await solicitarRetoVozRotativo(correoLimpio, true);
+      if (estadoReto?.error) {
+        reportarError(estadoReto.error);
         return;
       }
-
-      const destinoCorreo = data.correo || correoLimpio;
-      setEmailOTP(destinoCorreo);
-      setCodigoIngresado('');
-      setPasoOTP(2);
-      reportarExito(
-        data.mensaje || 'Te enviamos un código de verificación a tu correo.',
-        `Código enviado a ${destinoCorreo}. Ábrelo con tu lector de pantalla o leer en voz alta e ingresa los 6 dígitos.`
-      );
+      if (estadoReto?.reto) {
+        return;
+      }
+      // Si el usuario aún no tiene preguntas clave registradas, continúa con su flujo normal
+      await enviarOTPCorreoVoz(correoLimpio);
     } catch (error) {
       console.error('Error en login por voz:', error);
-      reportarError('No se pudo conectar con el servidor para enviar el código.');
+      reportarError('No se pudo conectar con el servidor para iniciar el acceso por voz.');
     } finally {
       setEnviando(false);
     }
@@ -887,6 +1114,9 @@ function Login() {
               onClick={() => {
                 setMetodo(key);
                 setPasoOTP(1);
+                setSubpasoVoz('correo');
+                setRetoVozActual(null);
+                setRespuestaRetoVoz('');
                 setCodigoIngresado('');
                 setMensajeError('');
                 setMensajeExito('');
@@ -1325,94 +1555,289 @@ function Login() {
         {/* ===== MODO VOZ ===== */}
         {metodo === 'voz' && (
           pasoOTP === 1 ? (
-            <form onSubmit={handleSubmitVoz} style={{ display: 'flex', flexDirection: 'column', gap: '14px', animation: 'fadeIn 0.5s' }}>
-              <div style={{
-                padding: '12px 16px', background: inputBg, borderRadius: '12px',
-                border: `1px solid ${borderColor}`
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                  <Volume2 size={16} color="#2e9a6e" />
-                  <h2 style={{ fontSize: '15px', fontWeight: 600, margin: 0, color: textColor }}>
-                    Acceso asistido por voz y lector de pantalla
-                  </h2>
+            subpasoVoz === 'correo' ? (
+              <form onSubmit={handleSubmitVoz} style={{ display: 'flex', flexDirection: 'column', gap: '14px', animation: 'fadeIn 0.5s' }}>
+                <div style={{
+                  padding: '12px 16px', background: inputBg, borderRadius: '12px',
+                  border: `1px solid ${borderColor}`
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '4px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Volume2 size={16} color="#2e9a6e" />
+                      <h2 style={{ fontSize: '15px', fontWeight: 600, margin: 0, color: textColor }}>
+                        Acceso asistido por voz y palabras clave rotativas
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        detenerDictadoVoz();
+                        setMensajeError('');
+                        setMensajeExito('');
+                        setSubpasoVoz('configurar');
+                        hablarTexto('Configuración de palabras clave de voz.', true);
+                      }}
+                      style={{
+                        background: 'transparent', border: `1px solid ${borderColor}`,
+                        borderRadius: '8px', padding: '4px 10px', color: '#2e9a6e',
+                        fontSize: '11px', fontWeight: 700, cursor: 'pointer'
+                      }}
+                    >
+                      Configurar palabras clave
+                    </button>
+                  </div>
+                  <p style={{ color: textMuted, fontSize: '12px', margin: 0 }}>
+                    Escribe o dicta tu correo. Si tienes palabras clave configuradas, te pediremos por voz una diferente cada vez y luego enviaremos tu código al correo.
+                  </p>
                 </div>
-                <p style={{ color: textMuted, fontSize: '12px', margin: 0 }}>
-                  Escribe o dicta tu correo. Te enviaremos un código legible dígito por dígito para escucharlo con tu lector de pantalla o leer en voz alta.
-                </p>
-              </div>
 
-              <input
-                type="email"
-                aria-label="Correo de tu cuenta para acceso por voz"
-                value={correoVoz}
-                onChange={(e) => setCorreoVoz(e.target.value)}
-                placeholder="Correo de tu cuenta"
-                style={{
-                  width: '100%', padding: '13px 16px', borderRadius: '12px',
-                  border: `1px solid ${borderColor}`, background: inputBg,
-                  color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box'
-                }}
-              />
-
-              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  onClick={escuchandoVoz ? detenerDictadoVoz : iniciarDictadoCorreo}
+                <input
+                  type="email"
+                  aria-label="Correo de tu cuenta para acceso por voz"
+                  value={correoVoz}
+                  onChange={(e) => setCorreoVoz(e.target.value)}
+                  placeholder="Correo de tu cuenta"
                   style={{
-                    flex: 1, padding: '12px 14px', borderRadius: '12px',
-                    border: `1px solid ${escuchandoVoz ? '#2e9a6e' : borderColor}`,
-                    background: escuchandoVoz ? 'rgba(46,154,110,0.14)' : inputBg,
-                    color: textColor, fontSize: '13px', fontWeight: 600, cursor: 'pointer',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'
-                  }}
-                >
-                  <Mic size={16} color={escuchandoVoz ? '#e74c3c' : '#2e9a6e'} />
-                  {escuchandoVoz ? 'Detener dictado' : 'Dictar correo'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => hablarTexto(
-                    `Método de acceso por voz. ${correoVoz ? `Correo actual: ${correoVoz}.` : 'Aún no has escrito un correo.'} Pulsa enviar código para recibir tu clave de 6 dígitos.`,
-                    true
-                  )}
-                  style={{
-                    flex: 1, padding: '12px 14px', borderRadius: '12px',
+                    width: '100%', padding: '13px 16px', borderRadius: '12px',
                     border: `1px solid ${borderColor}`, background: inputBg,
-                    color: textColor, fontSize: '13px', fontWeight: 600, cursor: 'pointer',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'
+                    color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box'
+                  }}
+                />
+
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={escuchandoVoz ? detenerDictadoVoz : iniciarDictadoCorreo}
+                    style={{
+                      flex: 1, padding: '12px 14px', borderRadius: '12px',
+                      border: `1px solid ${escuchandoVoz ? '#2e9a6e' : borderColor}`,
+                      background: escuchandoVoz ? 'rgba(46,154,110,0.14)' : inputBg,
+                      color: textColor, fontSize: '13px', fontWeight: 600, cursor: 'pointer',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'
+                    }}
+                  >
+                    <Mic size={16} color={escuchandoVoz ? '#e74c3c' : '#2e9a6e'} />
+                    {escuchandoVoz ? 'Detener dictado' : 'Dictar correo'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => hablarTexto(
+                      `Método de acceso por voz. ${correoVoz ? `Correo actual: ${correoVoz}.` : 'Aún no has escrito un correo.'} Pulsa continuar para responder tu palabra clave por voz y recibir tu código.`,
+                      true
+                    )}
+                    style={{
+                      flex: 1, padding: '12px 14px', borderRadius: '12px',
+                      border: `1px solid ${borderColor}`, background: inputBg,
+                      color: textColor, fontSize: '13px', fontWeight: 600, cursor: 'pointer',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'
+                    }}
+                  >
+                    <Volume2 size={16} color="#2e9a6e" /> Escuchar instrucciones
+                  </button>
+                </div>
+
+                {escuchandoVoz && (
+                  <p style={{ margin: 0, color: '#2e9a6e', fontSize: '12px', fontWeight: 600 }}>
+                    Escuchando... di tu correo diciendo &ldquo;arroba&rdquo; y &ldquo;punto&rdquo;.
+                  </p>
+                )}
+
+                {transcripcionVoz && (
+                  <p style={{ margin: 0, color: textMuted, fontSize: '12px' }}>
+                    Escuchado: <strong style={{ color: textColor }}>{transcripcionVoz}</strong>
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={enviando}
+                  style={{
+                    padding: '15px', borderRadius: '14px', border: 'none',
+                    background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                    fontSize: '15px', fontWeight: 700, cursor: enviando ? 'wait' : 'pointer',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                    boxShadow: '0 8px 32px rgba(46,154,110,0.3)',
+                    opacity: enviando ? 0.7 : 1
                   }}
                 >
-                  <Volume2 size={16} color="#2e9a6e" /> Escuchar instrucciones
+                  <Mail size={18} /> {enviando ? 'Consultando acceso...' : 'Continuar con voz'}
                 </button>
-              </div>
+              </form>
+            ) : subpasoVoz === 'reto' ? (
+              <form onSubmit={handleValidarRetoVoz} style={{ display: 'flex', flexDirection: 'column', gap: '14px', animation: 'fadeIn 0.5s' }}>
+                <div style={{
+                  padding: '14px 16px', background: inputBg, borderRadius: '12px',
+                  border: `1px solid ${borderColor}`
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                    <Volume2 size={16} color="#2e9a6e" />
+                    <h2 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: textColor }}>
+                      Reto rotativo por voz
+                    </h2>
+                  </div>
+                  <p style={{ margin: '0 0 6px 0', fontSize: '15px', fontWeight: 700, color: '#2e9a6e' }}>
+                    {retoVozActual?.texto_pregunta || 'Cargando pregunta...'}
+                  </p>
+                  <p style={{ color: textMuted, fontSize: '12px', margin: 0 }}>
+                    Cuenta: <strong style={{ color: textColor }}>{correoVoz}</strong>. Responde solo con tu dato personal.
+                  </p>
+                </div>
 
-              {escuchandoVoz && (
-                <p style={{ margin: 0, color: '#2e9a6e', fontSize: '12px', fontWeight: 600 }}>
-                  Escuchando... di tu correo diciendo &ldquo;arroba&rdquo; y &ldquo;punto&rdquo;.
-                </p>
-              )}
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => hablarTexto(retoVozActual?.texto_pregunta || '', true)}
+                    style={{
+                      flex: 1, padding: '11px 14px', borderRadius: '12px',
+                      border: `1px solid ${borderColor}`, background: inputBg,
+                      color: textColor, fontSize: '13px', fontWeight: 600, cursor: 'pointer',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'
+                    }}
+                  >
+                    <Volume2 size={16} color="#2e9a6e" /> Leer pregunta
+                  </button>
+                  <button
+                    type="button"
+                    onClick={escuchandoRetoVoz ? detenerDictadoVoz : iniciarDictadoRespuestaReto}
+                    style={{
+                      flex: 1, padding: '11px 14px', borderRadius: '12px',
+                      border: `1px solid ${escuchandoRetoVoz ? '#2e9a6e' : borderColor}`,
+                      background: escuchandoRetoVoz ? 'rgba(46,154,110,0.14)' : inputBg,
+                      color: textColor, fontSize: '13px', fontWeight: 600, cursor: 'pointer',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'
+                    }}
+                  >
+                    <Mic size={16} color={escuchandoRetoVoz ? '#e74c3c' : '#2e9a6e'} />
+                    {escuchandoRetoVoz ? 'Detener micrófono' : 'Hablar respuesta'}
+                  </button>
+                </div>
 
-              {transcripcionVoz && (
-                <p style={{ margin: 0, color: textMuted, fontSize: '12px' }}>
-                  Escuchado: <strong style={{ color: textColor }}>{transcripcionVoz}</strong>
-                </p>
-              )}
+                <input
+                  type="text"
+                  aria-label="Respuesta dictada o escrita para el reto por voz"
+                  value={respuestaRetoVoz}
+                  onChange={(e) => setRespuestaRetoVoz(e.target.value)}
+                  placeholder="Dicta o escribe tu palabra clave"
+                  style={{
+                    width: '100%', padding: '13px 16px', borderRadius: '12px',
+                    border: `1px solid ${borderColor}`, background: inputBg,
+                    color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box'
+                  }}
+                />
 
-              <button
-                type="submit"
-                disabled={enviando}
-                style={{
-                  padding: '15px', borderRadius: '14px', border: 'none',
-                  background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
-                  fontSize: '15px', fontWeight: 700, cursor: enviando ? 'wait' : 'pointer',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
-                  boxShadow: '0 8px 32px rgba(46,154,110,0.3)',
-                  opacity: enviando ? 0.7 : 1
-                }}
-              >
-                <Mail size={18} /> {enviando ? 'Enviando código...' : 'Enviar código por correo'}
-              </button>
-            </form>
+                <button
+                  type="submit"
+                  disabled={enviando}
+                  style={{
+                    padding: '15px', borderRadius: '14px', border: 'none',
+                    background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                    fontSize: '15px', fontWeight: 700, cursor: enviando ? 'wait' : 'pointer',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                    opacity: enviando ? 0.7 : 1
+                  }}
+                >
+                  <KeyRound size={18} /> {enviando ? 'Validando palabra clave...' : 'Validar palabra clave y enviar código'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    detenerDictadoVoz();
+                    setSubpasoVoz('correo');
+                    setRetoVozActual(null);
+                    setRespuestaRetoVoz('');
+                    setMensajeError('');
+                    setMensajeExito('');
+                  }}
+                  style={{
+                    padding: '10px', borderRadius: '10px', background: 'transparent',
+                    border: `1px solid ${borderColor}`, color: textMuted, fontSize: '12px', cursor: 'pointer'
+                  }}
+                >
+                  Cambiar correo
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleGuardarPreguntasVoz} style={{ display: 'flex', flexDirection: 'column', gap: '12px', animation: 'fadeIn 0.5s' }}>
+                <div style={{
+                  padding: '12px 16px', background: inputBg, borderRadius: '12px',
+                  border: `1px solid ${borderColor}`
+                }}>
+                  <h2 style={{ fontSize: '15px', fontWeight: 700, margin: '0 0 4px 0', color: textColor }}>
+                    Configurar palabras clave rotativas
+                  </h2>
+                  <p style={{ color: textMuted, fontSize: '12px', margin: 0 }}>
+                    Registra al menos dos datos que solo tú sepas. En cada ingreso se pedirá una pregunta distinta a la anterior.
+                  </p>
+                </div>
+
+                <input
+                  type="email"
+                  aria-label="Correo de la cuenta para configurar palabras clave"
+                  value={correoVoz}
+                  onChange={(e) => setCorreoVoz(e.target.value)}
+                  placeholder="Correo de tu cuenta"
+                  style={{
+                    width: '100%', padding: '12px 16px', borderRadius: '12px',
+                    border: `1px solid ${borderColor}`, background: inputBg,
+                    color: textColor, fontSize: '14px', outline: 'none', boxSizing: 'border-box'
+                  }}
+                />
+
+                {PREGUNTAS_RETO_VOZ.map((item) => (
+                  <div key={item.clave_pregunta} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <label htmlFor={`reto-voz-${item.clave_pregunta}`} style={{ fontSize: '12px', fontWeight: 600, color: textColor }}>
+                      {item.texto_pregunta}
+                    </label>
+                    <input
+                      id={`reto-voz-${item.clave_pregunta}`}
+                      type="text"
+                      value={respuestasConfigVoz[item.clave_pregunta]}
+                      onChange={(e) =>
+                        setRespuestasConfigVoz((prev) => ({
+                          ...prev,
+                          [item.clave_pregunta]: e.target.value,
+                        }))
+                      }
+                      placeholder="Tu palabra o dato secreto"
+                      style={{
+                        width: '100%', padding: '11px 14px', borderRadius: '10px',
+                        border: `1px solid ${borderColor}`, background: inputBg,
+                        color: textColor, fontSize: '13px', outline: 'none', boxSizing: 'border-box'
+                      }}
+                    />
+                  </div>
+                ))}
+
+                <button
+                  type="submit"
+                  disabled={enviando}
+                  style={{
+                    padding: '14px', borderRadius: '12px', border: 'none',
+                    background: 'linear-gradient(145deg, #1a7a4a, #2e9a6e)', color: '#fff',
+                    fontSize: '14px', fontWeight: 700, cursor: enviando ? 'wait' : 'pointer',
+                    opacity: enviando ? 0.7 : 1
+                  }}
+                >
+                  {enviando ? 'Guardando palabras clave...' : 'Guardar palabras clave'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubpasoVoz('correo');
+                    setMensajeError('');
+                    setMensajeExito('');
+                  }}
+                  style={{
+                    padding: '10px', borderRadius: '10px', background: 'transparent',
+                    border: `1px solid ${borderColor}`, color: textMuted, fontSize: '12px', cursor: 'pointer'
+                  }}
+                >
+                  Volver al acceso por voz
+                </button>
+              </form>
+            )
           ) : (
             <div style={{ animation: 'fadeIn 0.5s' }}>
               <p style={{ color: textMuted, fontSize: '13px', marginBottom: '12px', textAlign: 'center' }}>
@@ -1450,7 +1875,7 @@ function Login() {
               </button>
               <button
                 type="button"
-                onClick={() => { setPasoOTP(1); setCodigoIngresado(''); setMensajeError(''); setMensajeExito(''); }}
+                onClick={() => { setPasoOTP(1); setSubpasoVoz('correo'); setCodigoIngresado(''); setMensajeError(''); setMensajeExito(''); }}
                 style={{
                   width: '100%', marginTop: '10px', padding: '10px', borderRadius: '10px',
                   background: 'transparent', border: `1px solid ${borderColor}`,
